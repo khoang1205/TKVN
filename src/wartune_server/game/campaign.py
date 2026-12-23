@@ -109,6 +109,14 @@ class CampaignMap:
     altar: bool = False  # altar do demônio da guilda (7601): ``handlers/altar.py``
     wedding: str = ""  # salão do casamento (4301-4303): a chave "a_b" da sala, ``handlers/wedding.py``
 
+    def suspend(self) -> CampaignMap:
+        """Para retomar depois de uma queda: a luta em andamento é desfeita e o nó volta a poder ser atacado."""
+        for node in self.nodes.values():
+            if node["state"] == FIGHTING:
+                node["state"] = NORMAL
+        self.fighting, self.over, self.ready = 0, None, False
+        return self
+
     @property
     def is_warfield(self) -> bool:
         return self.warfield != 0

@@ -16,7 +16,12 @@ from wartune_server.persistence.repositories import SqlAlchemyUnitOfWork
 @pytest.fixture(autouse=True)
 def game_timezone() -> None:
     """Fuso dos testes = padrão do servidor (UTC)."""
+    from wartune_server.game import offline, rules
+
     gameday.set_timezone("UTC")
+    rules.set_exp_rate(1)
+    rules.set_dungeon_daily_limit(0)
+    offline.reset()
 
 
 @pytest.fixture(autouse=True)

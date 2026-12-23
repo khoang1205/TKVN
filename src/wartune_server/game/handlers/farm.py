@@ -15,7 +15,7 @@ from ...domain.models import BagType, FarmLand, Item, PlayerSnapshot, Relation, 
 from ...protocol.messages import wartune_pb2 as pb
 from ...services.ledger import pay, record_cash
 from ...templates.repository import GameTemplates
-from .. import bag, farm, rewards, rules, social
+from .. import bag, farm, offline, rewards, rules, social
 from .. import castle as cs
 from ..builders import login as b
 from ..builders.player import item_moved, quest_update
@@ -337,6 +337,10 @@ async def _pick(
     changed, item, gained = paid
     snap.lands.remove(land)
     quests = rules.quest_event(snap, templates, QUEST_HARVEST, OWN_FARM, 1)
+    if offline.solo_mode() and not any(r.relation == RelationType.FRIEND for r in snap.relations):
+        for q in rules.quest_event(snap, templates, QUEST_HARVEST, FRIEND_FARM, 1):
+            if q not in quests:
+                quests.append(q)
     await s.ctx.characters.save(*changed, *quests, delete=(land,))
     from . import events  # handlers.events importa login
 
@@ -405,7 +409,7 @@ async def _steal(
 
 def _reward_text(templates: GameTemplates, reward: int, count: int) -> str:
     """EXP sai como "Received 2,800 EXP " (oficial_20261024-191924-1 #250); o resto, ``rewards.received``."""
-    return rules.exp_text(count) if reward == EXP else rewards.received(templates, [(reward, count)])
+    return rules.exp_text(rules.scale_gp(count)) if reward == EXP else rewards.received(templates, [(reward, count)])
 
 
 async def _revive(
@@ -514,6 +518,10 @@ async def tree_water(s: GameSession, msg: pb.BuildingReqMsg) -> None:
     farm.add_farm_gp(castle, c.grades, templates, 1)
     farm.tree_charge(castle, templates)
     quests = rules.quest_event(snap, templates, rules.TREE_CONDITION, OWN_TREE, 1)
+    if offline.solo_mode() and not any(r.relation == RelationType.FRIEND for r in snap.relations):
+        for q in rules.quest_event(snap, templates, rules.TREE_CONDITION, FRIEND_TREE, 1):
+            if q not in quests:
+                quests.append(q)
     await s.ctx.characters.save(c, castle, *quests)
     # (visto) oficial_20261023-171155-1 #4933: 4158 da própria árvore antes do 109 na 3ª rega (waterCount 3); sem ele
     # na 1ª e 2ª (oficial_20261023-153200-1 #2227, 171155 #203). (cliente) WaterManager.__waterStateHandler só desliga o

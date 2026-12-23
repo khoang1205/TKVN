@@ -320,12 +320,12 @@ async def push_state(s: GameSession) -> None:
     if n <= 0:
         return
     rate = fam.rate(guild, member, s.ctx.world.settings, guild.tree_called_at or now)
-    each = fam.tick_exp(snap.character.grades, guild, rate, s.ctx.world.settings)
+    each = rules.scale_gp(fam.tick_exp(snap.character.grades, guild, rate, s.ctx.world.settings))
     gp = n * each
     if gp <= 0:
         return
     grade = snap.character.grades
-    rules.add_gp(snap, s.ctx.templates, gp)
+    rules.add_gp(snap, s.ctx.templates, gp, scaled=True)
     await s.ctx.characters.save(snap.character, *([snap.leader] if snap.leader else []))
     await _push_player(s)
     for _ in range(n):  # (visto) 183522 #11226-#11228: 3, 4382 e 83 a cada 15 s, um 4382 por tique

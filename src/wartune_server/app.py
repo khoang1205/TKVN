@@ -42,7 +42,9 @@ async def _templates(database: Database, settings: Settings) -> GameTemplates:
     """Do banco quando importados (``templates import``); senão do arquivo, como num banco novo de teste."""
     if await template_store.has_templates(database.engine):
         return await template_store.load(database.engine)
-    log.warning("templates fora do banco: lendo o arquivo", arquivo=str(settings.templates_file))
+    if not settings.templates_file.is_file() and settings.templates_url:
+        return await GameTemplates.download(settings.templates_url, settings.templates_file)
+    log.info("Đọc dữ liệu mẫu từ tệp", arquivo=str(settings.templates_file))
     return await GameTemplates.load(settings.templates_file)
 
 
@@ -62,6 +64,15 @@ class Services:
 async def build_services(settings: Settings, clock: Clock | None = None) -> Services:
     clock = clock or SystemClock()
     gameday.set_timezone(settings.game_timezone)
+    from .game import offline, rules
+
+    rules.set_exp_rate(settings.exp_rate)
+    rules.set_dungeon_daily_limit(settings.dungeon_daily_limit)
+    offline.configure(
+        always_open_events=settings.always_open_events,
+        solo_mode=settings.offline_solo,
+        world_boss_hp_percent=settings.world_boss_hp_percent,
+    )
     database = Database(settings.database_url, echo=settings.database_echo)
     await database.migrate()
     templates, keys = await asyncio.gather(
@@ -129,12 +140,14 @@ class GameServerApp:
             services.guilds,
             EventCatalog.load(settings.events_file),
             world=services.world,
+            language=settings.language,
+            skip_tutorial=settings.skip_tutorial,
         )
         server_state.restore(ctx, services.states)
         self.acceptor = ConnectionAcceptor(
             registry, lambda conn: GameSession(conn, ctx), idle_timeout=settings.idle_timeout_seconds
         )
-        self.http_app = build_http_app(HttpDeps(settings, services.login, services.characters, self.online))
+        self.http_app = build_http_app(HttpDeps(settings, services.login, services.characters, self.online, game=ctx))
 
     async def serve(self, stop: asyncio.Event) -> None:
         s = self.settings
@@ -149,11 +162,11 @@ class GameServerApp:
                 await runner.setup()
                 await web.TCPSite(runner, s.bind_host, port).start()
                 runners.append(runner)
-            log.info("HTTP ouvindo", porta=s.http_port, websocket=s.websocket_port)
+            log.info("HTTP đã lắng nghe", porta=s.http_port, websocket=s.websocket_port)
             servers.append(await start_tcp(self.acceptor, s.bind_host, s.socket_port))
             if s.policy_port and (policy := await start_policy(s.bind_host, s.policy_port)):
                 servers.append(policy)
-            log.info("servidor pronto", servidor=s.server_id, nome=s.server_name)
+            log.info("Máy chủ đã sẵn sàng", servidor=s.server_id, nome=s.server_name)
             sweeper = asyncio.create_task(
                 market.run(
                     self.services.characters, self.services.templates, self.online, self.services.clock, s.server_id
@@ -179,7 +192,7 @@ class GameServerApp:
                 if task is not None:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
-            log.info("encerrando", online=len(self.online))
+            log.info("Đang dừng máy chủ", online=len(self.online))
             for server in servers:
                 server.close()
             self.acceptor.close_all()

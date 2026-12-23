@@ -22,7 +22,7 @@ from google.protobuf.message import Message
 from ...protocol.messages import wartune_pb2 as pb
 from .. import arena_grupo as ag
 from .. import events as ev
-from .. import rewards, rules
+from .. import offline, rewards, rules
 from ..battle import TEAM_POS, Battle
 from ..builders import login as b
 from ..rooms import COMPETING, IN_USE, PLAYING, PVP, Room
@@ -62,6 +62,53 @@ def match(s: GameSession, room: Room, rewarded: bool) -> None:
         if theirs is not None:
             _fight(s, room, mine, other, theirs)
             return
+    if offline.solo_mode():
+        _fight_bots(s, room, mine)
+
+
+def _fight_bots(s: GameSession, room: Room, mine: list[GameSession]) -> None:
+    """Modo offline solo/duo: emparelha a sala PvP contra bots equivalentes quando não há outra sala humana."""
+    from .. import arena as A  # noqa: PLC0415  (game.arena é pesado)
+    from .campaign import _with_team, player_hero  # noqa: PLC0415  (campaign importa room)
+
+    room.state = PLAYING
+    team = [o for o in mine if o is not s]
+    spec = A.colosseum_spec([], [])
+    spec.update(battleType=MATCHING, battleScene=SCENE, player={"livingId": A.PLAYER_LIVING, "pos": LEADER_POS})
+    spec = _with_team(s, spec, team)
+    used = max([u["livingId"] for u in spec["heroes"]] + [A.PLAYER_LIVING])
+    now = s.ctx.clock.now()
+    grade = s.snapshot.character.grades if s.snapshot is not None else 20
+    bots = A.robots(f"party:{room.id}:{s.player_id}:{int(now.timestamp())}", len(mine), grade)
+    enemies: list[dict[str, Any]] = []
+    for i, (ally, bot) in enumerate(zip(mine, bots, strict=True)):
+        snap = ally.snapshot
+        assert snap is not None
+        stats = rules.leader_stats(snap, s.ctx.templates, now)
+        atk = stats.total["MagicAttack"] if rules.job_type(snap.character.job) == 3 else stats.total["PhyAttack"]
+        _, [hero] = A.robot_spec(bot, s.ctx.templates, stats.live, atk, s.ctx.world.settings)
+        enemies.append(hero | {"side": 2, "livingId": used + 1 + i, "pos": ([LEADER_POS, *TEAM_POS])[i]})
+    spec["heroes"] = [*spec["heroes"], *enemies]
+    a_ids = [o.player_id for o in mine]
+
+    def send(code: int, msg: Message) -> None:
+        for pid in a_ids:
+            if (o := s.ctx.online.get(pid)) is not None:
+                o.send(code, msg)
+
+    async def finished(battle: Battle, won: bool) -> None:
+        s.battle, s.hero_sp = None, battle.player_sp
+        for pid in a_ids:
+            if (o := s.ctx.online.get(pid)) is not None and o.snapshot is not None:
+                await _after(o, won, pid in room.rewarded)
+        _back(s, room)
+
+    s.battle = Battle(spec, player_hero(s, spec), s.ctx.templates, s.ctx.clock, send, finished,
+                      settings=s.ctx.world.settings)  # fmt: skip
+    battle = s.battle
+    battle.forfeit = lambda: finished(battle, False)
+    s.log.info("arena em grupo (bots offline)", battle=s.battle.id, sala=room.id, time=a_ids)
+    s.battle.start()
 
 
 def _fight(s: GameSession, room: Room, mine: list[GameSession], other: Room, theirs: list[GameSession]) -> None:

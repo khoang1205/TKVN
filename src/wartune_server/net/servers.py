@@ -70,7 +70,7 @@ async def _policy_client(reader: asyncio.StreamReader, writer: asyncio.StreamWri
 
 async def start_tcp(acceptor: ConnectionAcceptor, host: str, port: int) -> asyncio.Server:
     server = await asyncio.start_server(acceptor.on_tcp, host, port)
-    log.info("socket do jogo ouvindo", host=host, port=port)
+    log.info("Cổng kết nối game đã lắng nghe", host=host, port=port)
     return server
 
 
@@ -79,9 +79,9 @@ async def start_policy(host: str, port: int) -> asyncio.Server | None:
     try:
         server = await asyncio.start_server(_policy_client, host, port)
     except OSError as exc:
-        log.warning("policy server indisponível (o socket do jogo também responde a policy)", port=port, erro=str(exc))
+        log.warning("Cổng chính sách Flash không khả dụng, cổng game vẫn xử lý yêu cầu này", port=port, erro=str(exc))
         return None
-    log.info("policy server ouvindo", host=host, port=port)
+    log.info("Cổng chính sách Flash đã lắng nghe", host=host, port=port)
     return server
 
 

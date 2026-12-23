@@ -22,6 +22,16 @@ S_CREATE, S_RETURN, S_PRESENT, S_MOVE, S_REMOVE, S_LOOK = 4595, 4606, 4597, 4594
 # da masmorra criam a cidade do céu (4595); antes, só a saída da pedreira (5025, tutorial_en #2123)
 TUTORIAL_END = 30000
 POST_TUTORIAL = 19000  # noviceProcess da cena do castelo; antes disso o 4595 atrapalharia o tutorial
+SPACE_MIN_GRADE = 15  # Quest 187 ("Visit Cloud City"): antes disso o botão de voltar ao castelo fica travado
+
+
+def auto_enter_ready(s: GameSession) -> bool:
+    """Se o login e o fim da masmorra devem abrir a cidade do céu (4595) em vez do castelo."""
+    if s.snapshot is None or s.snapshot.character.novice_process <= TUTORIAL_END:
+        return False
+    if s.ctx.skip_tutorial and s.snapshot.character.grades < SPACE_MIN_GRADE:
+        return False
+    return True
 
 
 def room_player(

@@ -18,18 +18,21 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from ...domain.models import Item
+from ...domain.models import Item, Quest
 from ...protocol.messages import wartune_pb2 as pb
-from .. import outer_city, rewards, server_state
+from .. import outer_city, rewards, rules, server_state
 from .. import pet_defend as pd
 from ..arena import npc_hero
 from ..battle import Battle
 from ..builders import login as b
 from ..builders.army import castle_pawns
+from ..builders.player import quest_update
 from ..campaign import DONE, FIGHTING, NORMAL, PET_ISLANDS
 from ..session import GameSession
 
 S_STATE, S_CHAT, S_ALERT, S_ITEMS, S_REPORT, S_FULL_ARMY, S_ARMY_PAWN = 4686, 83, 111, 115, 4103, 150, 100
+S_QUESTS = 112
+SYLPH_ESSENCE_QUEST, SYLPH_ESSENCE_ITEM = 920, 2100025  # Missão 920 "Seeking the Legend" (Sylph Essence)
 OPENED = "Defend Sylph Atoll has opened. Warriors, head forth and use your wrath for good!" + " " * 27  # #2338
 SUBSIDED = "Sylphs' anger has subsided. They are at peace again."  # #867
 OVER = "Defend Sylph Atoll is over. Sylphs show themselves again."  # #868
@@ -133,12 +136,15 @@ async def attack(s: GameSession, camp: int, node: dict[str, Any]) -> None:
         s.log.info("invasão: luta recusada", nó=camp, janela=win is not None)
         return
     row = s.ctx.templates.get("GameHeroTemp", hero_id) or {}
+    enemy_name = row.get("TemplateName", "")
+    if s.ctx.language == "vi":
+        enemy_name = node["nodeName"] or enemy_name
     hp = max(1, int(row.get("Live") or 1))
     soldiers, pawn_tpl = outer_city.army_soldiers(snap, s.ctx.templates)
     enemy = npc_hero(
         **ENEMY,
         tempId=hero_id,
-        nickName=row.get("TemplateName", ""),
+        nickName=enemy_name,
         grade=int(row.get("Grades") or 0),
         maxHp=hp,
         initHp=hp,
@@ -170,6 +176,112 @@ async def attack(s: GameSession, camp: int, node: dict[str, Any]) -> None:
     s.battle.start()
 
 
+def _sylph_essence_needed(s: GameSession) -> bool:
+    snap = s.snapshot
+    if snap is None:
+        return False
+    q = rules.quest(snap, SYLPH_ESSENCE_QUEST)
+    return q is not None and not q.completed and rules.goods_count(snap, SYLPH_ESSENCE_ITEM) < 1
+
+
+async def attack_island_node(s: GameSession, camp: int, node: dict[str, Any]) -> None:
+    """5125 num nó de combate da Ilha dos Pets (The Stranger 20010 para Q921; Iris selvagem para Q920)."""
+    from .campaign import ARMY_FIGHTING, S_ARMY_POS, S_MAP_SYNC, _army_brief, _node_update, map_sync, player_hero
+
+    c, snap = s.campaign, s.snapshot
+    assert c is not None and snap is not None
+    hero_id = int(node.get("heroTempId") or 0)
+    if hero_id <= 0 or s.battle is not None or c.fighting:
+        return
+    row = s.ctx.templates.get("GameHeroTemp", hero_id) or {}
+    enemy_name = row.get("TemplateName", "")
+    if s.ctx.language == "vi":
+        enemy_name = node["nodeName"] or enemy_name
+    hp = max(1, int(row.get("Live") or 1))
+    soldiers, pawn_tpl = outer_city.army_soldiers(snap, s.ctx.templates)
+    enemy = npc_hero(
+        **ENEMY,
+        tempId=hero_id,
+        nickName=enemy_name,
+        grade=int(row.get("Grades") or 0),
+        maxHp=hp,
+        initHp=hp,
+        hp=hp,
+        captain=int(row.get("Captain") or 0),
+        res=row.get("ResPath", ""),
+    )
+    spec = {
+        "battleType": BATTLE_TYPE,
+        "mapTempId": c.map_id,
+        "attackModel": 2,
+        "battleScene": SCENE,
+        "soldiers": soldiers,
+        "heroes": [enemy],
+        "player": {"livingId": 3, "pos": 4, "pawnTempId": pawn_tpl},
+    }
+    c.fighting = camp
+    s.send(S_MAP_SYNC, map_sync(s, ARMY_FIGHTING))
+    s.send(S_ARMY_POS, _army_brief(s, ARMY_FIGHTING))
+    _node_update(s, camp, FIGHTING, user=True)
+
+    async def finished(battle: Battle, won: bool) -> None:
+        await _island_over(s, battle, camp, node, hero_id, won)
+
+    s.battle = Battle(
+        spec, player_hero(s, spec), s.ctx.templates, s.ctx.clock, s.send, finished, settings=s.ctx.world.settings
+    )
+    s.log.info("ilha dos pets: luta", nó=camp, heroi=hero_id, battle=s.battle.id)
+    s.battle.start()
+
+
+async def _island_over(
+    s: GameSession, battle: Battle, camp: int, node: dict[str, Any], hero_id: int, won: bool
+) -> None:
+    from . import events  # events importa login, que importa a campanha
+    from .campaign import ARMY_IDLE, S_ARMY_POS, S_MAP_SYNC, _army_brief, _node_update, _report, map_sync
+
+    snap, templates, now = s.snapshot, s.ctx.templates, s.ctx.clock.now()
+    assert snap is not None and snap.leader is not None
+    s.battle, s.hero_sp = None, battle.player_sp
+    rows: list[object] = []
+    if (hit := outer_city.lose_troops(snap, templates, battle.troops())) is not None:
+        outer_city.refill(*hit)
+        rows += [snap.leader, *snap.pawns]
+    new: list[Item] = []
+    quests: list[Quest] = []
+    text = ""
+    if won:
+        quests = rules.quest_event(snap, templates, rules.HERO_KILL_CONDITION, hero_id, 1)
+        rows.extend(quests)
+        if _sylph_essence_needed(s):
+            drops = [(SYLPH_ESSENCE_ITEM, 1)]
+            if rewards.can_grant(snap, templates, drops, now):
+                items, text = rewards.grant(snap, templates, drops)
+                new = list(items)
+                rows += [*rewards.owners(snap), *items]
+    if rows:
+        await s.ctx.characters.save(*rows)
+    s.send(S_REPORT, _report(battle, won, 0))
+    s.send(S_FULL_ARMY, b.complete(_army(s)))
+    s.send(S_ARMY_PAWN, castle_pawns(snap, templates))
+    c = s.campaign
+    if c is not None and c.fighting == camp:
+        c.fighting = 0
+        s.send(S_MAP_SYNC, map_sync(s, ARMY_IDLE))
+        s.send(S_ARMY_POS, _army_brief(s, ARMY_IDLE))
+        # The Stranger (masterType 61) permanece disponível para outros passos/repetições; Iris (91) fecha ao vencer
+        state = DONE if (won and node["masterType"] == 91) else NORMAL
+        _node_update(s, camp, state, fresh=won)
+    if new:
+        s.send(S_ITEMS, rewards.items_msg(new, s.player_id))
+        events.items_gained(s)
+    if quests:
+        s.send(S_QUESTS, quest_update(quests, rules.quest_bitmap(snap)))
+    if text:
+        s.send(S_ALERT, pb.ChatChannelMsg(channel=7, encodeMsg=text))
+        s.send(S_CHAT, pb.ChatChannelMsg(channel=3, encodeMsg=text))
+
+
 async def _over(s: GameSession, battle: Battle, camp: int, kind: int, start: datetime, won: bool) -> None:
     """Fim: tropas, 4103, prêmio (até o teto do dia) e fúria; o 4686 novo vai a todos (a fúria é do andar) e os
     nós do chefe aparecem quando ela enche."""
@@ -188,17 +300,21 @@ async def _over(s: GameSession, battle: Battle, camp: int, kind: int, start: dat
     text = ""
     if won:
         st = pd.count_state(snap, kind, now)
-        drops = pd.drops(s.ctx.world.settings, kind)
+        drops = list(pd.drops(s.ctx.world.settings, kind))
         if st.value >= pd.max_counts(templates)[kind]:
             drops = []  # passou do teto: ainda soma fúria (dedução), sem prêmio
-        elif not rewards.can_grant(snap, templates, drops, now):
+        if _sylph_essence_needed(s):
+            drops.append((SYLPH_ESSENCE_ITEM, 1))
+        if drops and not rewards.can_grant(snap, templates, drops, now):
             s.log.info("invasão: mochila cheia", tipo=kind)
             drops = []
-        else:
-            st.value, st.updated_at = st.value + 1, now
+        elif drops:
+            if st.value < pd.max_counts(templates)[kind]:
+                st.value, st.updated_at = st.value + 1, now
+                rows.append(st)
             items, text = rewards.grant(snap, templates, drops)
             new = list(items)
-            rows += [st, *rewards.owners(snap), *items]
+            rows += [*rewards.owners(snap), *items]
         if kind != pd.BOSS:
             s.ctx.pet_rage[start] = min(
                 pd.max_rage(templates), s.ctx.pet_rage.get(start, 0) + pd.rage_add(templates, kind)

@@ -16,6 +16,7 @@ from ..domain import gameday
 from ..domain.models import PlayerSnapshot
 from ..templates.repository import GameTemplates, Row
 from . import events as ev
+from . import offline
 from .campaign import NORMAL
 
 # os 11 Campaigns Types 5 "Battleground" (4001 11:00 a 4011 21:00); jogados 4002, 4003, 4005 e 4007 (152321 #9474,
@@ -189,6 +190,9 @@ def _hm(text: str) -> time:
 def row_window(row: Row, now: datetime) -> tuple[datetime, datetime]:
     """Abertura e fechamento de hoje do campo (``OpenTime``/``StopTime`` no fuso do jogo), em UTC."""
     day = gameday.local(now)
+    if offline.always_open_events():
+        start = day.replace(minute=0 if day.minute < 30 else 30, second=0, microsecond=0)
+        return start.astimezone(UTC), (start + timedelta(minutes=30)).astimezone(UTC)
     opened, stop = _hm(row["OpenTime"]), _hm(row["StopTime"])
     start = day.replace(hour=opened.hour, minute=opened.minute, second=0, microsecond=0)
     end = day.replace(hour=stop.hour, minute=stop.minute, second=0, microsecond=0)
@@ -219,6 +223,8 @@ def is_open(row: Row, now: datetime) -> bool:
 
 def mine_open(now: datetime) -> bool:
     """Carrinho avançado só no horário do texto da mina (visto #1962 e #2094)."""
+    if offline.always_open_events():
+        return True
     local = gameday.local(now).time()
     return MINE_WINDOW[0] <= local < MINE_WINDOW[1]
 
@@ -229,6 +235,8 @@ def mine_left(now: datetime) -> int:
     if not mine_open(now):
         return 0
     local = gameday.local(now)
+    if offline.always_open_events():
+        return max(60, 3600 - (local.minute * 60 + local.second))
     end = local.replace(hour=MINE_WINDOW[1].hour, minute=MINE_WINDOW[1].minute, second=0, microsecond=0)
     return int((end - local).total_seconds())
 

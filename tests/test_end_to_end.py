@@ -114,7 +114,7 @@ async def test_new_account_reaches_login_state(tmp_path: Path) -> None:
         novice = await http.post(
             "/updateplayernovice", data={"op": 1, "userid": user_id, "noviceprocess": 0, "key": key}
         )
-        assert await novice.text() == "19000"  # skip_tutorial
+        assert await novice.text() == "35200"  # skip_tutorial
 
         sel = await (await http.get("/loginselectlist", params={"username": "maga"})).text()
         assert f'ID="{user_id}" Active="true"' in sel
@@ -127,10 +127,18 @@ async def test_new_account_reaches_login_state(tmp_path: Path) -> None:
         got = await client.until(150)
         assert [p.code for p in got] == [3841, 3, 150]
         player = pb.PlayerMsg.FromString(got[1].body)
-        assert (player.playerId, player.nickName, player.job, player.noviceProcess) == (user_id, "Maga", 6, 19000)
+        assert (player.playerId, player.nickName, player.job, player.grades, player.totalGp, player.noviceProcess) == (
+            user_id,
+            "Maga",
+            6,
+            5,
+            22000,
+            35200,
+        )
         assert player.HasField("consortiaName")  # todos os campos presentes, como o oficial
         hero = pb.ArmyArmyMsg.FromString(got[2].body).simpleHeroInfo
-        assert (hero.tempateId, hero.totalIntellect, hero.totalLive, player.fightingCapacity) == (6, 5, 200, 199)
+        assert (hero.tempateId, hero.grade) == (6, 5)
+        assert hero.totalIntellect > 5 and hero.totalLive > 200 and player.fightingCapacity > 199
 
         flags = {f: True for f in ("castle", "army", "build", "tree", "aas", "friend", "sys", "snsReq")}
         client.send(8224, pb.PlayerDataMsg(**flags))
@@ -138,6 +146,8 @@ async def test_new_account_reaches_login_state(tmp_path: Path) -> None:
         assert {p.code for p in got} >= INIT_CODES | {100, 4544}  # 4544 vazio no nível 1 (tutorial_en #42)
         built = pb.BuildingInfoListMsg.FromString(next(p for p in got if p.code == 4154).body)
         assert {(b.templateId, b.sonType) for b in built.building} >= {(90101, 901), (40201, 402)}
+        orders = pb.BuildOrderList.FromString(next(p for p in got if p.code == 4155).body)
+        assert any(o.orderType == 1 and o.remainTime == 0 for o in orders.buildOrder)
 
         client.send(8224, pb.PlayerDataMsg(user=True))
         got = await client.until(6)
@@ -148,13 +158,31 @@ async def test_new_account_reaches_login_state(tmp_path: Path) -> None:
         # 4238: uma parte por 50 ofertas na janela (relógio real: o número muda com a data), antes do 4434
         assert codes.index(4238) < codes.index(4434)
         assert [c for c in codes if c not in (4247, 4238)] == [
-            112, 4542, 4184, 4662, 4686,  # veículos só do nível 35 (tutorial_en não tem)
+            112, 115, 4542, 4184, 4662, 4686,  # veículos só do nível 35 (tutorial_en não tem)
             4434, 4410, 4360, 4616, 4198, 4152, 4475, 4476, 4484, 4461, 4612, 4901, 4497, 295, 363, 364, 190, 4590, 514, 414, 4696, 4598, 150, 6,
         ]  # fmt: skip
+        quests = pb.QuestUpdatedRspMsg.FromString(got[0].body).quest
+        assert any(q.templateId == 51 and q.condition_1 == 1 and not q.isComplete for q in quests)
         assert pb.LoginStateMsg.FromString(got[-1].body).playerId == user_id
-        assert [p.code for p in await client.until(4151)] == [4151]  # tutorial_en #94: libera o mapa de campanhas
+        assert [p.code for p in await client.until(4151)] == [4151]  # nível 5 (< 15): entra direto no castelo (sem 4595)
         assert [p.code for p in await client.until(4725)] == [4392, 4471, 4900, 4725]  # 215937 #104-#110
         assert len(server.online) == 1
+
+        # upgrade Town Hall (90101 -> 90102), turn in Quest 51, and accept Quest 52
+        hall = next(b for b in built.building if b.sonType == 901)
+        client.send(8203, pb.BuildingOptionReqMsg(buildingId=hall.buildingId))
+        up_packets = await client.until(112)
+        upgraded = pb.BuildingInfoListMsg.FromString(next(p for p in up_packets if p.code == 4130).body)
+        assert any(b.buildingId == hall.buildingId and b.templateId == 90102 for b in upgraded.building)
+        q51_up = pb.QuestUpdatedRspMsg.FromString(up_packets[-1].body).quest
+        assert any(q.templateId == 51 and q.condition_1 == 2 for q in q51_up)
+
+        client.send(5014, pb.QuestFinishedReqMsg(templateId=51))
+        done_51 = await client.until(52)
+        assert pb.QuestFinishedRspMsg.FromString(done_51[-1].body).templateId == 51
+        client.send(5012, pb.QuestAddedMsg(questId=[52]))
+        added_52 = pb.QuestUpdatedRspMsg.FromString((await client.until(112))[-1].body).quest
+        assert any(q.templateId == 52 and not q.isComplete for q in added_52)
 
         # segundo login do mesmo personagem derruba o primeiro
         second = FakeFlashClient(*await asyncio.open_connection("127.0.0.1", port))

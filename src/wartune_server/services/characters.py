@@ -35,6 +35,7 @@ from ..domain.models import (
     WildLand,
 )
 from ..domain.repositories import UnitOfWork, UnitOfWorkFactory
+from ..game.rules import update_novice_quests
 from ..templates.repository import GameTemplates
 from .clock import Clock, SystemClock
 
@@ -188,12 +189,27 @@ class CharacterService:
             return character
 
     async def set_novice_process(self, character_id: int, value: int) -> None:
+        """Save the checkpoint and its open quest conditions in the same transaction."""
         async with self._uow() as uow:
             character = await uow.characters.get(character_id)
             if character is None:
                 raise NotFoundError("personagem não encontrado")
             character.novice_process = max(0, value)
+            quests = await uow.quests.by_character(character_id)
+            update_novice_quests(quests, self._templates, character.novice_process)
             await uow.commit()
+
+    async def bootstrap_skip_tutorial(
+        self, character_id: int, world_settings: dict[str, object] | None = None
+    ) -> PlayerSnapshot:
+        """Apply prologue completion and starter rewards idempotently when tutorial is skipped."""
+        from ..game.tutorial_skip import bootstrap_skip_tutorial
+
+        snap = await self.snapshot(character_id)
+        changed = bootstrap_skip_tutorial(snap, self._templates, self._clock.now(), world_settings)
+        if changed:
+            await self.save(*changed)
+        return snap
 
     async def snapshot(self, character_id: int) -> PlayerSnapshot:
         async with self._uow() as uow:

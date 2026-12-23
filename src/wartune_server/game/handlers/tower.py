@@ -208,15 +208,17 @@ def floor_entered(s: GameSession, map_id: int) -> list[Any]:
     tower.index = mz.floor_of(map_id)
     tower.raise_record(tower.index, now)  # (visto 10/28 #1672 maxIndex 28 antes de vencer o 28)
     s.send(S_TOWER_INFO, _info(s, tower, kind))
-    quests = rules.quest_event(snap, s.ctx.templates, rules.CATACOMBS_CONDITION, mz.CAMPAIGN, 1) if (
+    quests = rules.quest_event(snap, s.ctx.templates, rules.CATACOMBS_CONDITION, mz.CAMPAIGN, tower.record) if (
         kind == mz.CATACOMBS) else []  # fmt: skip
     send_quests(s, quests)
     return [mz.store(snap, tower, now, kind), *quests]
 
 
-def floor_won(s: GameSession, map_id: int, gp: int) -> Any:
+def floor_won(s: GameSession, map_id: int, gp: int) -> list[Any]:
     """Vitória no andar: o totalGp soma a EXP (com os bônus) e o recorde sobe; (só turco: yeralti #75) o 4373 sai
-    antes do 131. Devolve a linha a gravar."""
+    antes do 131. Devolve as linhas a gravar."""
+    from .army import send_quests  # army importa este pacote, que importa o campaign
+
     snap = s.snapshot
     assert snap is not None
     now, kind = s.ctx.clock.now(), mz.kind_of(map_id) or mz.CATACOMBS
@@ -224,7 +226,13 @@ def floor_won(s: GameSession, map_id: int, gp: int) -> Any:
     tower.gp += gp
     tower.raise_record(mz.floor_of(map_id), now)
     s.send(S_TOWER_LIST, pb.TowerListMsg(towerInfo=[_info(s, tower, kind)]))
-    return mz.store(snap, tower, now, kind)
+    quests = (
+        rules.quest_event(snap, s.ctx.templates, rules.CATACOMBS_CONDITION, mz.CAMPAIGN, tower.record)
+        if kind == mz.CATACOMBS
+        else []
+    )
+    send_quests(s, quests)
+    return [mz.store(snap, tower, now, kind), *quests]
 
 
 async def leave_maze(s: GameSession) -> bool:

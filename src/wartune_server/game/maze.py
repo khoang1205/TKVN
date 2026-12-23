@@ -93,6 +93,7 @@ NECROPOLIS = Kind("necropolis", "necropolis", SECOND, 8100, 8000, 1, (
     ("floors", 30),  # (templates) MapInfos 8101-8130, GameHeroTemp 8001-8030; (cliente) varredura até 29
     ("gp_from", 100),  # TODO(inventado): a EXP continua a das Catacombs (andar k vale o 100 + k)
     ("open_at", 100),  # (cliente, idioma) "Requires passage through Level 100 of the Forgotten Catacombs."
+    ("drops", ((2100031, 2, 1.0),)),  # Stone of the Lost (missões 927-929; só cai com a missão aberta)
 ))  # fmt: skip
 KINDS = (CATACOMBS, NECROPOLIS)
 
@@ -106,8 +107,20 @@ def kind_of(campaign_or_map: int) -> Kind | None:
     return None
 
 
+_daily_limit: int = 0
+
+
+def set_daily_limit(limit: int) -> None:
+    global _daily_limit
+    _daily_limit = max(0, int(limit))
+
+
 def settings(world_settings: Any, kind: Kind = CATACOMBS) -> dict[str, Any]:
-    return DEFAULT | dict(kind.over) | dict((world_settings or {}).get(kind.setting) or {})
+    cfg = DEFAULT | dict(kind.over) | dict((world_settings or {}).get(kind.setting) or {})
+    if _daily_limit > 0:
+        cfg["free_enter"] = max(int(cfg["free_enter"]), _daily_limit)
+        cfg["max_enter"] = max(int(cfg["max_enter"]), _daily_limit)
+    return cfg
 
 
 @dataclass

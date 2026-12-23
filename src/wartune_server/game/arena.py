@@ -21,8 +21,9 @@ from ..domain.models import Arena, PlayerSnapshot
 from ..protocol.messages import wartune_pb2 as pb
 from ..templates.repository import GameTemplates
 from . import events as ev
-from . import rules, taxas
+from . import offline, rules, taxas
 from .battle import STATS
+from .localization import localize_text
 
 COLOSSEUM, PETS = 0, 1  # ChallengeRequestMsg/ChallengeCoolTimeMsg.type e ChallengeLog.kind
 FREE_COUNT, MAX_BUY = 10, 10  # coliseu: tentativas grátis e compráveis por dia (totalCount/totalBuyCount)
@@ -167,6 +168,8 @@ def can_claim(arena: Arena, rank: int, now: datetime) -> bool:
 
 def match_open(settings: Mapping[str, Any], now: datetime) -> bool:
     """O PvP está aberto agora (``game_settings.pvp_match``: horas do jogo e duração em segundos)."""
+    if offline.always_open_events():
+        return True
     cfg: dict[str, Any] = MATCH | dict(settings.get("pvp_match") or {})
     local = gameday.local(now)
     duration = timedelta(seconds=int(cfg["duration"]))
@@ -306,8 +309,7 @@ def npc_hero(**fields: Any) -> dict[str, Any]:
 
 
 # Fração da vida e do ataque do jogador: taxas robot_hp/robot_attack (0135). Simulado (modo automático, 15 lutas
-# por nível): guerreiro e mago ganham 15/15 dos níveis 11 a 50. Aguarda dump: o caçador perde até o nível ~30
-# porque o ataque dele sai de PhyAttack (4x Força, baixo); corrigir com a fórmula real de ataque por classe.
+# por nível): guerreiro, caçador e mago usam o ataque principal (Força/Intelecto) em PhyAttack/MagicAttack.
 
 
 def robot_spec(
@@ -353,7 +355,7 @@ def copy_hero(snap: PlayerSnapshot, templates: GameTemplates, now: datetime) -> 
         hp=stats.live,
         slotAvata=rules.arm_avatar(snap, templates),
         clothAvate=rules.cloth_avatar(snap, templates),
-        skillId=[int(x) for x in leader.skill_script.split(",") if x],
+        skillId=[int(x) for x in rules.active_script(leader).split(",") if x],
         fightCapacity=stats.fighting_capacity,
         attack=stats.total["MagicAttack"] if magic else stats.total["PhyAttack"],
         stats={k: stats.total[k] for k in STATS},  # defesa, crítico e bloqueio reais (battle._stats)
@@ -408,6 +410,8 @@ def pet_unit(
     templates: GameTemplates,
     skills: str = "",
     cfg: Mapping[str, Any] | None = None,
+    *,
+    language: str = "en",
 ) -> dict[str, Any]:
     """Pet no ``BattlePrepareMsg.pets`` (só turco: captura do torneio de fadas #7). ``userId`` = dono no lado do jogador
     (o cliente acha "os meus" por ele; sem nenhum a batalha não inicializa) e 0 nos robôs."""
@@ -418,7 +422,7 @@ def pet_unit(
         "userId": user_id,
         "tempId": template,
         "type": int(row.get("PetType", 0)),
-        "nickName": row.get("TemplateName", ""),
+        "nickName": localize_text(row.get("TemplateName", ""), language),
         "grade": grade,
         "side": side,
         "pos": pos,
@@ -438,14 +442,14 @@ def pet_unit(
     }
 
 
-def pet_robot_info(robot: Robot, templates: GameTemplates) -> pb.PlayerPetMsg:
+def pet_robot_info(robot: Robot, templates: GameTemplates, *, language: str = "en") -> pb.PlayerPetMsg:
     msg = pb.PlayerPetMsg(userId=robot.id, nickName=robot.name, order=0, score=1000)
     for template in PET_ROBOT_PETS:
         row = templates.get("PetTempInfos", template) or {}
         msg.petInfo.add(
             petId=0,
             templateId=template,
-            petName=row.get("TemplateName", ""),
+            petName=localize_text(row.get("TemplateName", ""), language),
             curGrade=PET_ROBOT_GRADE,
             fightingCapacity=0,
             quality=PET_ROBOT_QUALITY,
@@ -469,10 +473,13 @@ def pet_spec(mine: list[dict[str, Any]], theirs: list[dict[str, Any]]) -> dict[s
 
 
 def pet_robot_units(
-    templates: GameTemplates, first_living: int, cfg: Mapping[str, Any] | None = None
+    templates: GameTemplates, first_living: int, cfg: Mapping[str, Any] | None = None, *, language: str = "en"
 ) -> list[dict[str, Any]]:
     return [
-        pet_unit(t, PET_ROBOT_GRADE, PET_ROBOT_QUALITY, first_living + i, 2, pos, 0, 0, templates, cfg=cfg)
+        pet_unit(
+            t, PET_ROBOT_GRADE, PET_ROBOT_QUALITY, first_living + i, 2, pos, 0, 0, templates,
+            cfg=cfg, language=language,
+        )  # fmt: skip
         for i, (t, pos) in enumerate(zip(PET_ROBOT_PETS, (4, 3, 9), strict=True))
     ]
 

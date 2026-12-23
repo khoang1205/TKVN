@@ -105,12 +105,11 @@ class HeroStats:
         own |= {"Captain": hero.captain, "Physique": hero.physique}
         own = {k: v + extra.get(k, 0) for k, v in own.items()}
         attrs = {k: own[k] + sum(int(r.get(k, 0)) for r in bonuses) for k in ATTRS}
-        level = 3 * (hero.grades - 1)
         derived = {
             "PhyAttack": 4 * attrs["Power"],
-            "PhyDefence": attrs["Power"] + attrs["Physique"] + level - 1,
+            "PhyDefence": attrs["Power"] + 4 * attrs["Agility"],
             "MagicAttack": 4 * attrs["Intellect"],
-            "MagicDefence": attrs["Intellect"] + attrs["Physique"] + level - 1,
+            "MagicDefence": attrs["Intellect"] + 4 * attrs["Agility"],
             "ForceHit": tpl.force_hit,
             "Parry": tpl.parry,
             "ConatArmy": attrs["Captain"],
@@ -222,7 +221,7 @@ def player_msg(
         serverName=snap.server.name,
         warFieldCount=2,
         trialCount=torres.used(snap, torres.SPIRE, now),  # The Spire: entradas de hoje (game/torres)
-        trialMaxCount=torres.MAX_PER_DAY,
+        trialMaxCount=torres.max_per_day(),
         campaignMaxcount=copies[1],
         lastFreeSkillLearnTime=fmt_time(free_skill) if (free_skill := sy.pet_free_skill_at if sy else None) else NEVER,
         rentalBagTime=fmt_time(c.rental_bag_until) if c.rental_bag_until else NEVER,

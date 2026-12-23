@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import time
 import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
@@ -20,7 +21,7 @@ from google.protobuf.message import Message
 
 from ...content import tutorial
 from ...domain import gameday
-from ...domain.models import EventState, Item, PlayerSnapshot, Quest
+from ...domain.models import BagType, EventState, Item, PlayerSnapshot, Quest
 from ...protocol.messages import wartune_pb2 as pb
 from ...protocol.registry import Direction
 from ...templates.repository import GameTemplates
@@ -37,6 +38,7 @@ from ..campaign import (
     COLLECT,
     DISAPPEAR_DELAY,
     DONE,
+    ESCORT_FROM,
     FAM_MAP,
     FIGHTING,
     FIRST_MAP,
@@ -48,6 +50,7 @@ from ..campaign import (
     PANDORA,
     PET_ISLANDS,
     SECOND_MAP,
+    SECOND_MAP_FROM,
     SHOW,
     CampaignMap,
     StageRun,
@@ -57,6 +60,7 @@ from ..campaign import (
     unlock_actions,
 )
 from ..castle import castle_yield
+from ..localization import localize_text
 from ..rooms import PLAYING, PVE, PVP, Room
 from ..router import router
 from ..session import GameSession
@@ -78,6 +82,7 @@ S_STANDPOS, S_FOG_UPDATE, S_TAKE_CARD, S_EXIT = 4126, 19, 26, 22
 ENTER, PORTAL_ENTER = 1, 3  # RoomCreatedMsg.createdType
 ARMY_IDLE, ARMY_FIGHTING = 0, 2
 SCENE = "CAMPAIGN_MAP_SCENE"
+IN_BATTLE, RETURN_TIMEOUT = 5, 10.0  # state da cena de luta; prazo para o cliente voltar dela
 BACK_TO_MAP = 4  # LoginStateMsg.state que o cliente manda ao voltar para o mapa
 OUTER_CITY = 3  # LoginStateMsg.state: entrou na cidade externa
 CAMPAIGN_SCENE = 3  # BattleReportMsg.battleScene
@@ -95,11 +100,14 @@ TINA = 1000107
 # Tina seguir o jogador. Pelo estado, não pela contagem: depois de relogar a contagem recomeça.
 BATTLE_CALLBACK = {1000106, 1000205}
 ESCORT_CALLBACK = 1000106
-WIN_UNLOCKS = {1000106: [1000109], 1000205: [1000206, 1000207]}
-NOVICE_UNLOCKS = {14000: [1000108]}  # portal aparece quando o guia chega nesse ponto
-PORTAL = {1000108: SECOND_MAP}
+BEAR, TRAINING_GATE = 1000106, 1000108
+GATE_CHECKPOINT = 14000
+WIN_UNLOCKS = {BEAR: [1000109], 1000205: [1000206, 1000207]}
+NOVICE_UNLOCKS = {GATE_CHECKPOINT: [TRAINING_GATE]}  # portal aparece quando o guia chega nesse ponto
 CHEST = 1000202  # param3: arma por job ("1011002|1012002|1013002|..."), índice job-1
 EXIT = 1000206
+SECOND_MAP_EXIT_CHECKPOINT = 18500
+SECOND_MAP_EXIT_OBJECTIVES = (CHEST, 1000203, 1000205)
 SPECIAL_BOSS = "8251"  # chave em tutorial.json["battles"]
 
 
@@ -263,6 +271,11 @@ def _send_plot(s: GameSession, entry: dict[str, Any]) -> None:
     msg = ParseDict(entry["plot"], cls())
     me = s.snapshot.character if s.snapshot else None
     for info in getattr(msg, "info", []):
+        if s.ctx.language == "vi":
+            if info.HasField("roleName"):
+                info.roleName = localize_text(info.roleName)
+            if info.HasField("text"):
+                info.text = localize_text(info.text)
         if info.roleName == "{nick}":
             info.roleName = (me.nickname if me else None) or ""
             if me:
@@ -297,18 +310,23 @@ async def _push_player(s: GameSession) -> None:
 def _enter_map(s: GameSession, map_id: int, created: int) -> None:
     assert s.snapshot is not None
     s.campaign = CampaignMap.enter(map_id, s.snapshot.character.novice_process)
+    nodes = s.campaign.node_list()
+    if s.ctx.language == "vi":
+        for node in nodes.node:
+            if node.nodeName:
+                node.nodeName = localize_text(node.nodeName)
     room = pb.RoomCreatedMsg(createdType=created)
     room.room.campaignId = map_id
     _send(s, S_ROOM_CREATED, room)
     if created == ENTER:
         _send(s, S_MAP_SYNC, map_sync(s, ARMY_IDLE))
         _send(s, S_ROOM_ENTER, _room_enter(s))
-        _send(s, S_NODES, s.campaign.node_list())
+        _send(s, S_NODES, nodes)
         _send(s, S_FOG, s.campaign.fog())
         _escort(s)
         _send(s, S_MOVIE, pb.PlayerMovieMsg(movieTargetType=3, targetId=0, movieType="MOVIE_MAP_NAME", delay=0))
     else:  # pelo portal: sem 140/143, a Tina já vem seguindo
-        _send(s, S_NODES, s.campaign.node_list())
+        _send(s, S_NODES, nodes)
         _send(s, S_FOG, s.campaign.fog())
         _escort(s)
         _send(s, S_ROOM_ENTER, _room_enter(s))
@@ -410,6 +428,11 @@ async def arrive(s: GameSession, msg: pb.CampaignReqMsg) -> None:
     if c.map_id in PET_ISLANDS:
         if node["masterType"] == pet_defend.RIOT:
             await pet_defend.attack(s, camp, node)
+        elif node["masterType"] == 61 and node.get("sonType") == 2336:
+            s.campaign = None
+            space.back(s)
+        elif node["masterType"] in (61, 91) and int(node.get("heroTempId") or 0) > 0:
+            await pet_defend.attack_island_node(s, camp, node)
         return
     if camp in ARRIVE_PLOT:
         if camp not in c.talked:  # o cliente repete o 5125 enquanto anda sobre o nó
@@ -419,9 +442,10 @@ async def arrive(s: GameSession, msg: pb.CampaignReqMsg) -> None:
         _player_move(s, camp, camera=True)
     elif camp == CHEST:
         await _open_chest(s, node)
-    elif camp in PORTAL:
-        _send(s, S_NODE_STAND, pb.PlayerNodeStateMsg(mapId=c.map_id, nodeId=camp, isStand=True, armyId=s.player_id))
-        _enter_map(s, PORTAL[camp], PORTAL_ENTER)
+    elif camp == TRAINING_GATE:
+        if await _training_gate_ready(s):
+            _send(s, S_NODE_STAND, pb.PlayerNodeStateMsg(mapId=c.map_id, nodeId=camp, isStand=True, armyId=s.player_id))
+            _enter_map(s, SECOND_MAP, PORTAL_ENTER)
     elif camp == EXIT:
         await _leave_campaign(s)
     elif node["masterType"] == MONSTER and str(camp) in tutorial()["battles"]:
@@ -473,6 +497,35 @@ async def callback(s: GameSession, msg: pb.CallBackReqMsg) -> None:
 # -- baú, saída --------------------------------------------------------------------------------
 
 
+async def _training_gate_ready(s: GameSession) -> bool:
+    """Recover the quest turn-ins if Flash missed the guide before the training gate."""
+    snap, campaign = s.snapshot, s.campaign
+    assert snap is not None and campaign is not None
+    bear = campaign.node(BEAR)
+    if bear is None or bear["state"] != DONE:
+        return False
+    if snap.character.novice_process >= ESCORT_FROM:
+        return True
+
+    from .player import quest_add, quest_finish  # player imports login, which imports this module
+
+    for quest_id in (10, 30):
+        quest = rules.quest(snap, quest_id)
+        if quest is None:
+            await quest_add(s, pb.QuestAddedMsg(questId=[quest_id]))
+            quest = rules.quest(snap, quest_id)
+        if quest is None:
+            return False
+        if not quest.completed:
+            await quest_finish(s, pb.QuestFinishedReqMsg(templateId=quest_id))
+        if not quest.completed:
+            return False
+    snap.character.novice_process = SECOND_MAP_FROM
+    await s.ctx.characters.save(snap.character)
+    await _push_player(s)
+    return True
+
+
 async def _open_chest(s: GameSession, node: dict[str, object]) -> None:
     snap = s.snapshot
     assert snap is not None
@@ -497,8 +550,26 @@ async def _open_chest(s: GameSession, node: dict[str, object]) -> None:
 
 
 async def _leave_campaign(s: GameSession) -> None:
-    assert s.snapshot is not None
+    snap, campaign = s.snapshot, s.campaign
+    assert snap is not None and campaign is not None
     from . import systems  # systems importa este módulo
+
+    # Flash may reach the exit without saving any second-map checkpoints.
+    # Restore the turn-in step only when this map records the chest and both wins.
+    if (
+        campaign.map_id == SECOND_MAP
+        and snap.character.novice_process < SECOND_MAP_EXIT_CHECKPOINT
+        and all(
+            (node := campaign.node(camp)) is not None and node["state"] == DONE
+            for camp in SECOND_MAP_EXIT_OBJECTIVES
+        )
+    ):
+        snap.character.novice_process = SECOND_MAP_EXIT_CHECKPOINT
+        changed = rules.update_novice_quests(snap.quests, s.ctx.templates, snap.character.novice_process)
+        await s.ctx.characters.save(snap.character, *changed)
+        if changed:
+            _send(s, S_QUESTS, quest_update(changed, rules.quest_bitmap(snap)))
+        await _push_player(s)
 
     systems.send_camp_buffs(s, 0)  # com cartas, o 4903 vazio
     _send(s, S_BUFFERS, pb.CampaignBufferMsg(armyId=s.player_id))
@@ -634,7 +705,7 @@ def player_hero(
     )
     for name, value in stats.resists.items():  # gemas da guarda de batalha (HeroMsg.fireResi..reduceResi)
         setattr(msg, name, value)
-    msg.skillId.extend(int(x) for x in leader.skill_script.split(",") if x)
+    msg.skillId.extend(int(x) for x in rules.active_script(leader).split(",") if x)
     runes = rune_skills(leader.rune_key, s.ctx.templates)
     msg.skillId.extend(runes)
     army, _ = outer_city.army_soldiers(snap, s.ctx.templates)
@@ -682,7 +753,10 @@ def fighting_pet(s: GameSession, msg: pb.HeroMsg) -> dict[str, Any] | None:
     info = P.pet_info(pet, templates, P.pet_items(snap, pet))
     follow = [int(x) for x in pet.follow_skills.split(",") if x]
     change = [int(x) for x in pet.change_skills.split(",") if x]
-    entry = A.pet_unit(pet.template_id, pet.grade, info.quality, 0, 1, 0, s.player_id, pet.id or 0, templates)
+    entry = A.pet_unit(
+        pet.template_id, pet.grade, info.quality, 0, 1, 0, s.player_id, pet.id or 0, templates,
+        language=s.ctx.language,
+    )
     hp = info.maxHp or entry["hp"]  # o maxHp do 4540 já soma o bagLiving do equipamento
     entry["attack"] += info.bagAttack + info.bagMagicattack  # (dedução) o ataque do equipamento entra no golpe
     entry |= {"skillId": follow + change, "maxHp": hp, "initHp": hp, "hp": hp, "castTime": 14000}
@@ -721,6 +795,24 @@ def passive_skills(snap: PlayerSnapshot, templates: GameTemplates) -> tuple[int,
         row = next(templates.find("SkillTempInfos", SonType=son_type, Grades=systems.fate_grade(templates, gp)), None)
         if row is not None:
             skills.append(int(row["TemplateId"]))
+    for item in snap.items:
+        if item.bag_type != BagType.HERO or item.object_id != leader.id:
+            continue
+        item_row = templates.get("ItemTempInfos", item.template_id)
+        if item_row is None or item_row.get("MasterType") != "1" or item_row.get("SonType") not in rules.FASHION_SONS:
+            continue
+        if any(item.random_skills):
+            skills.extend(
+                s
+                for s in item.random_skills
+                if s
+                and (
+                    (templates.get("SkillTempInfos", s) or {}).get("BufferIds")
+                    or (templates.get("SkillPropertyTempInfos", s) or {}).get("AddType") == "false"
+                )
+            )
+        else:
+            skills.extend(int(x) for x in (item_row.get("DefaultSkill") or "").split(",") if x.strip().isdigit())
     return tuple(skills)
 
 
@@ -733,6 +825,14 @@ def _start_battle(
     """140, 131, 128 (em combate) e o 157. ``over``: o fim da luta no lugar do ``_battle_over`` (terra secreta);
     ``spec``: a luta, quando o nó não tem uma no conteúdo (Master Treasure Thief)."""
     c = _map(s)
+    if s.in_battle_scene and time.monotonic() - s.battle_ended_at < RETURN_TIMEOUT:
+        # o cliente ainda está na animação do fim da luta anterior: esta começa no 5035 state 4
+        def resume() -> None:
+            if s.campaign is c and s.battle is None and not c.fighting:
+                _start_battle(s, camp, over, spec)
+
+        s.pending_battle = resume
+        return
     if spec is None:
         spec = c.battle_like(camp) if c.content is not None else battle_spec(camp)
     assert spec is not None
@@ -887,6 +987,7 @@ async def _offer_kills(s: GameSession) -> None:
 async def _battle_over(s: GameSession, battle: Battle, camp: int, won: bool, *, mate: bool = False) -> None:
     """``mate``: outro da sala que lutou junto (herói NPC na luta de quem atacou): ganha o mesmo, sem perder tropa
     nem vida (o herói dele não é o ``battle.player``)."""
+    s.battle_ended_at = time.monotonic()
     snap = s.snapshot
     assert snap is not None and snap.leader is not None
     if not mate:
@@ -900,9 +1001,10 @@ async def _battle_over(s: GameSession, battle: Battle, camp: int, won: bool, *, 
 
         gp = tower.doubled(s, gp)
     before = snap.character.grades
+    gp = rules.scale_gp(gp)
     gp, world, rested = rules.exp_bonus(snap.character, s.ctx.world.settings, gp)
     if gp:
-        rules.add_gp(snap, s.ctx.templates, gp)
+        rules.add_gp(snap, s.ctx.templates, gp, scaled=True)
     from . import pets as P  # noqa: PLC0415  (pets importa shop, que importa este módulo)
 
     # (só turco: peri_uyanis #73, #78) o mascote que lutou ganha a mesma EXP e o 4540 sai logo depois do 3
@@ -946,7 +1048,15 @@ async def _battle_over(s: GameSession, battle: Battle, camp: int, won: bool, *, 
         await save_with_mail(s, letters, *chests)
         if chests:
             _send(s, S_ITEMS, rewards.items_msg(chests, s.player_id))
-    if gp or strategy or loot.items or loot.quests or loot.end_quests or loot.win or hit:
+    # A real bear win may arrive while Flash is still waiting to turn in the first quest.
+    recover_gate = (
+        won and camp == BEAR and s.campaign is not None and s.campaign.map_id == FIRST_MAP
+        and 12000 <= snap.character.novice_process < 13000
+    )
+    if recover_gate:
+        snap.character.novice_process = GATE_CHECKPOINT
+        loot.quests.extend(rules.update_novice_quests(snap.quests, s.ctx.templates, snap.character.novice_process))
+    if recover_gate or gp or strategy or loot.items or loot.quests or loot.end_quests or loot.win or hit:
         await s.ctx.characters.save(
             snap.character, snap.leader, *snap.pawns, *loot.items, *loot.quests, *loot.end_quests,
             *([pet] if pet is not None else []),
@@ -1018,7 +1128,7 @@ async def _battle_over(s: GameSession, battle: Battle, camp: int, won: bool, *, 
     if loot.quests:
         _send(s, S_QUESTS, quest_update(loot.quests, rules.quest_bitmap(snap)))
     if maze:
-        await s.ctx.characters.save(tower.floor_won(s, c.map_id, gp))
+        await s.ctx.characters.save(*tower.floor_won(s, c.map_id, gp))
     if dungeon:  # (visto) tutorial_en #1264-#1279: 140, 115, 111, 131, 128
         _send(s, S_ARMY_POS, _army_brief(s, ARMY_IDLE))
     if loot.win:  # caixa do caçador: (visto) inglesa #2630-#2644: 3, 126, os nós do param4 DONE, 83
@@ -1041,6 +1151,8 @@ async def _battle_over(s: GameSession, battle: Battle, camp: int, won: bool, *, 
         return
     for unlocked in WIN_UNLOCKS.get(camp, []):
         _node_update(s, unlocked, NORMAL, fresh=True)
+    if recover_gate:
+        _node_update(s, TRAINING_GATE, NORMAL, fresh=True)
 
 
 def _battle(s: GameSession, battle_id: str) -> Battle | None:
@@ -1079,6 +1191,7 @@ async def attack_mode(s: GameSession, msg: pb.AttackModeMsg) -> None:
 
 @router.on(5035)
 async def client_state(s: GameSession, msg: pb.LoginStateMsg) -> None:
+    s.in_battle_scene = msg.state == IN_BATTLE
     island = msg.state == BACK_TO_MAP and s.campaign is not None and s.campaign.map_id in PET_ISLANDS
     if island:
         # (só turco: peri_adasi_tp #7-#27) o oficial repete o 21 quando a cena termina, manda o 127 e logo os 4122
@@ -1115,6 +1228,9 @@ async def client_state(s: GameSession, msg: pb.LoginStateMsg) -> None:
         # o Daru das perdas: oficial_20261023-153200-1 #1636 (116), #1909 (201), #2017 (106)
         _send(s, S_FIGHT_MOVIE, pb.FightOverMoiveMsg(gp=0, gold=0, strategy=s.battle_strategy))
         s.outer_fight_over, s.battle_strategy = False, 0
+    if msg.state == BACK_TO_MAP and (pending := s.pending_battle) is not None:
+        s.pending_battle = None
+        pending()
 
 
 # -- masmorras (1001, 1002) e pedreira (6001) ----------------------------------------------------
@@ -1395,6 +1511,21 @@ def _enter_dungeon(
     return rows
 
 
+def resume_dungeon(s: GameSession) -> None:
+    """Login de quem caiu no meio de uma masmorra: volta ao mesmo mapa, com os nós como estavam (sem gastar)."""
+    c = s.ctx.suspended.pop(s.player_id, None)
+    if c is None or c.content is None:
+        return
+    s.campaign = c
+    room = pb.RoomCreatedMsg(createdType=ENTER)
+    room.room.campaignId = c.map_id
+    _send(s, S_ROOM_CREATED, room)
+    _send(s, S_MAP_SYNC, map_sync(s, ARMY_IDLE))
+    _send(s, S_ROOM_ENTER, _room_enter(s))
+    _send(s, S_NODES, c.node_list())
+    _send(s, S_FOG, c.fog())
+
+
 async def _dungeon_arrive(s: GameSession, camp: int, node: dict[str, Any]) -> None:
     c = _map(s)
     if c.quarry:  # (visto) inglesa #1841-#1843: a pilha responde 143 COLLECTION com o nodeId; o 5032 colhe
@@ -1402,6 +1533,8 @@ async def _dungeon_arrive(s: GameSession, camp: int, node: dict[str, Any]) -> No
             c.collected[camp] = s.ctx.clock.now()
             movie = pb.PlayerMovieMsg(movieTargetType=0, targetId=node["nodeId"], movieType="COLLECTION", delay=0)
             _send(s, S_MOVIE, movie)
+        elif node.get("sonType") == 2336:
+            leave_quarry(s)
         return
     if (target := c.part("portals", camp)) is not None:
         _send(s, S_NODE_STAND, pb.PlayerNodeStateMsg(mapId=c.map_id, nodeId=camp, isStand=True, armyId=s.player_id))
@@ -1675,7 +1808,7 @@ async def campaign_finish(s: GameSession, msg: pb.CampaignReqMsg) -> None:
     # #2936-#2937 e #4180-#4181 (noviceProcess 33000), oficial_20261023-215937-1 #728-#732 (35000); sem 4595 na
     # tutorial_en #1124-#3183 (24000-28000) e na oficial_encantar #726, #1581 (28500). (dedução) o corte em 30000
     # (fim do tutorial, o mesmo do login): os dados só dizem que fica entre 28500 e 33000
-    if (s.snapshot.character.novice_process if s.snapshot else 0) > space.TUTORIAL_END:
+    if space.auto_enter_ready(s):
         space.enter(s)
 
 
@@ -1876,6 +2009,9 @@ def _dungeon_loot(s: GameSession, battle: Battle, camp: int, won: bool) -> _Loot
         loot.win, loot.win_paid = _win_text(templates, money), any(t < 0 for t, _ in money)
     kills = Counter(int(x["tempId"]) for x in battle.spec["soldiers"] if int(x["side"]) == 2)
     kinds = [(rules.PAWN_KILL_CONDITION, t, n) for t, n in kills.items()]
+    # Missão 510 (campanha 1106) pede Para1 2130 (ausente do PawnTempInfos original): credita mortos-vivos da 1106
+    if cid == 1106 and (undead := sum(n for t, n in kills.items() if t in (2124, 2131, 2132, 2133))):
+        kinds.append((rules.PAWN_KILL_CONDITION, 2130, undead))
     kinds += [(rules.HERO_KILL_CONDITION, int(h["tempId"]), 1) for h in battle.spec["heroes"] if int(h["side"]) == 2]
     for kind, para1, value in kinds:
         for q in rules.quest_event(snap, templates, kind, para1, value):
@@ -1924,14 +2060,14 @@ async def _dungeon_end(s: GameSession) -> None:
     # EXP Boost: "Increases EXP received from instances by N%, ... only takes effect in campaigns and MP dungeons"
     # (cliente, ItemTempInfo 2013001-4). (dedução) o grau vai no propJoin (o "prop" do CampaignResultView)
     report.propJoin = buffs.grade(snap, buffs.EXP_BOOST, now)
-    report.totalGp = buffs.boost(report.totalGp, snap, buffs.EXP_BOOST, now) if run.rewarded else 0
+    report.totalGp = rules.scale_gp(buffs.boost(report.totalGp, snap, buffs.EXP_BOOST, now)) if run.rewarded else 0
     from .vip import VIP_EXP, vip_right  # vip importa player, que importa login, que importa este módulo
 
     # (cliente) CampaignResultView mostra o vipJoin à parte (vip_exp), como o petGp; (dedução) o VIP soma
     # vipJoin = totalGp x para1% e o jogador ganha os dois
     report.vipJoin = report.totalGp * vip_right(s, snap, VIP_EXP) // 100
     before = snap.character.grades
-    rules.add_gp(snap, s.ctx.templates, report.totalGp + report.vipJoin)
+    rules.add_gp(snap, s.ctx.templates, report.totalGp + report.vipJoin, scaled=True)
     rank = events.state(snap, RANK_KEY.format(run.campaign_id), now)
     rank.value, rank.updated_at = max(rank.value, report.totalAppraisal), now
     stage = events.state(snap, STAGE_KEY.format(run.campaign_id), now)
@@ -2127,7 +2263,7 @@ async def novice(s: GameSession, msg: pb.NoviceReqMsgMsg) -> None:
         c.novice_process = msg.noviceProcess
     else:
         s.log.info("5017 recusado", novice=msg.noviceProcess, atual=c.novice_process)
-    changed = rules.update_novice_quests(snap, s.ctx.templates)
+    changed = rules.update_novice_quests(snap.quests, s.ctx.templates, snap.character.novice_process)
     await s.ctx.characters.save(c, *changed)
     if pushed := [q for q in changed if rules.novice_pushes(s.ctx.templates, q)]:
         _send(s, S_QUESTS, quest_update(pushed, rules.quest_bitmap(snap)))

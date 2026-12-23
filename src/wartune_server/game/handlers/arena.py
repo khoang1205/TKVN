@@ -294,9 +294,9 @@ async def _colosseum_over(
         # a espera conta do fim (só turco: meydan_okuma #29, 600)
         arena.cool_until = A.cool_until(now, A.COLOSSEUM_COOL)
         gp, world, rested = rules.exp_bonus(
-            snap.character, s.ctx.world.settings, A.battle_gp(snap.character.grades, won)
+            snap.character, s.ctx.world.settings, rules.scale_gp(A.battle_gp(snap.character.grades, won))
         )
-        rules.add_gp(snap, s.ctx.templates, gp)
+        rules.add_gp(snap, s.ctx.templates, gp, scaled=True)
         from .pets import share_gp  # noqa: PLC0415  (pets importa shop, que importa este módulo)
 
         pet = share_gp(s, gp)  # (só turco: meydan_okuma #22, #26) petGpBonus = gpBonus e o 4540 depois do 3
@@ -564,7 +564,7 @@ async def _pet_info(s: GameSession) -> None:
             offer[row.character_id] = 0
     seed = f"pet:{me}:{arena.day}:{arena.pet_count}"
     for i, robot in enumerate(A.robots(seed, OPPONENTS - len(offer), A.PET_ROBOT_GRADE, A.PET_ROBOT_BASE)):
-        info = A.pet_robot_info(robot, s.ctx.templates)
+        info = A.pet_robot_info(robot, s.ctx.templates, language=s.ctx.language)
         info.order = PET_ROBOT_ORDER + i
         msg.playerPets.append(info)
         offer[robot.id] = robot.grade
@@ -621,18 +621,22 @@ async def challenge_pet(s: GameSession, msg: pb.PlayerChallengeMsg) -> None:
         _cool(s, A.PETS)
         return
     me, cfg, t = s.player_id, s.ctx.world.settings.get("fairy_battle"), s.ctx.templates
+    language = s.ctx.language
     units = [
-        A.pet_unit(p.template, p.grade, p.quality, i + 1, 1, p.slot + 1, me, p.id, t, p.skills, cfg)
+        A.pet_unit(p.template, p.grade, p.quality, i + 1, 1, p.slot + 1, me, p.id, t, p.skills, cfg, language=language)
         for i, p in enumerate(mine)
     ]
     if other is not None and other.arena is not None:
         theirs = [
-            A.pet_unit(p.template, p.grade, p.quality, len(units) + i + 1, 2, i + 3, 0, 0, t, p.skills, cfg)
+            A.pet_unit(
+                p.template, p.grade, p.quality, len(units) + i + 1, 2, i + 3, 0, 0, t, p.skills, cfg,
+                language=language,
+            )
             for i, p in enumerate(A.formation(other.arena, other))
         ]
         name = other.character.nickname or ""
     else:
-        theirs = A.pet_robot_units(t, len(units) + 1, cfg)
+        theirs = A.pet_robot_units(t, len(units) + 1, cfg, language=language)
         name = A.Robot(target, A.PET_ROBOT_GRADE).name
     spec = A.pet_spec(units, theirs)
     arena.pet_count += 1  # o gasto só depois de montar a luta: um erro antes não come a tentativa

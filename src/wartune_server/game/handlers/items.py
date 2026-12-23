@@ -403,10 +403,14 @@ async def _use_resource(s: GameSession, item: Item, row: Row, n: int) -> bool:
     if field == "copies":
         return await _use_copies(s, item, n, amount)
     if field == "weary":
-        amount = min(amount, c.weary_limit - c.weary, daily.POTION_DAY - c.weary_potions)
+        cap = c.weary_limit - c.weary
+        if rules.exp_rate() == 1 and rules.dungeon_daily_limit() <= 0:
+            cap = min(cap, daily.POTION_DAY - c.weary_potions)
+        amount = min(amount, cap)
         if amount <= 0:
             return False
-        c.weary_potions += amount
+        if rules.exp_rate() == 1 and rules.dungeon_daily_limit() <= 0:
+            c.weary_potions += amount
     exp_day = None
     if field == "gp":  # teto diário (game_settings.item_exp_daily, migração 0108)
         exp_day = ev.daily(snap, ITEM_EXP_KEY, now)
@@ -418,8 +422,9 @@ async def _use_resource(s: GameSession, item: Item, row: Row, n: int) -> bool:
     changed, gone = _consume(snap, item, n)  # antes de qualquer await
     extra: list[object] = []
     gained = 0
+    real_gp = rules.scale_gp(amount)
     if field == "gp":
-        gained = rules.add_gp(snap, s.ctx.templates, amount)
+        gained = rules.add_gp(snap, s.ctx.templates, real_gp, scaled=True)
         extra += [snap.leader, *snap.pawns, exp_day]
     elif field in ("point", "gift_token"):
         point, gift = (amount, 0) if field == "point" else (0, amount)
@@ -434,14 +439,14 @@ async def _use_resource(s: GameSession, item: Item, row: Row, n: int) -> bool:
     if field in ("gold", "crystals"):
         castle_yield(s)
     if gained:  # (visto) 191924 #1725: 115, 83 da EXP, o nível (140, 100, 150), 111 e 3
-        send(s, S_CHAT, pb.ChatChannelMsg(channel=3, encodeMsg=exp_text(amount)))
+        send(s, S_CHAT, pb.ChatChannelMsg(channel=3, encodeMsg=exp_text(real_gp)))
         await push_level(s, c.grades - gained)
     if field == "consortia_offer":  # (visto) 183522 #15179-#15185: 115, 42 result, 111 e 3
         send(s, S_CONSORTIA_OFF, b.complete(pb.ConsortiaMsg(result=True)))
-    send(s, S_ALERT, pb.ChatChannelMsg(channel=7, encodeMsg=f"Received:{label} x{amount}"))
+    send(s, S_ALERT, pb.ChatChannelMsg(channel=7, encodeMsg=f"Received:{label} x{real_gp if field == 'gp' else amount}"))
     _player(s)
     if field == "gp" and not gained:  # (visto) 191924 #1720: 115, 111 "Received:Hero EXP x1000", 3 e 83
-        send(s, S_CHAT, pb.ChatChannelMsg(channel=3, encodeMsg=exp_text(amount)))
+        send(s, S_CHAT, pb.ChatChannelMsg(channel=3, encodeMsg=exp_text(real_gp)))
     return True
 
 

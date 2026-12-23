@@ -20,7 +20,7 @@ from ...domain.errors import NotFoundError
 from ...domain.models import Item
 from ...protocol.messages import wartune_pb2 as pb
 from ...templates.repository import GameTemplates
-from .. import arena_grupo, buffs, rewards, rules, space, taxas, titles, worldboss
+from .. import arena_grupo, buffs, offline, rewards, rules, space, taxas, titles, worldboss
 from .. import battlefield as bf
 from .. import events as ev
 from ..battle import Battle
@@ -216,6 +216,7 @@ def _room_player(o: GameSession, cid: int) -> pb.RoomPlayerMsg:
     guild = o.ctx.guilds.of(o.player_id)
     msg = space.room_player(o.snapshot, o.ctx.templates, o.campaign.pos, cid, o.ctx.clock.now(),
                             guild=guild[0] if guild else None)  # fmt: skip
+    msg.serverName = o.snapshot.server.name
     found = next((f for f in o.ctx.warfields.fields.values() if f.campaign_id == cid and o.player_id in f.marks
                   and not f.settled), None)  # fmt: skip
     if found is not None:
@@ -459,7 +460,10 @@ async def pvp_over(s: GameSession, target: GameSession, field: bf.Field, won: bo
 async def _check_gap(ctx: GameContext, field: bf.Field) -> None:
     """Fim antes da hora (cliente, ajuda do campo: "If the score gap between the two sides reaches 5000 points, the
     battle ends early"; ``taxas.field_score_gap``)."""
-    if not field.settled and field.gap() >= int(taxas.get(ctx.world.settings, "field_score_gap")):
+    limit = int(taxas.get(ctx.world.settings, "field_score_gap"))
+    if offline.solo_mode():
+        limit = min(limit, 300)
+    if not field.settled and field.gap() >= limit:
         await settle(ctx, field)
 
 
@@ -891,7 +895,7 @@ async def clock(s: GameSession) -> None:
         row = bf.field_row(ctx.templates, field.campaign_id)
         if row is None:
             continue
-        opened, stop = bf.row_window(row, now)
+        opened, stop = bf.row_window(row, field.opened)
         if field.opened == opened and now >= opened and not field.begun and not field.settled:
             field.begun = True  # (visto #10253-#10255) às 14:00:02, no relógio, a todos no mapa
             for o in players_in(ctx, field):

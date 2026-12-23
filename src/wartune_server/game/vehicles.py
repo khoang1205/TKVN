@@ -31,6 +31,7 @@ from google.protobuf.message import Message
 from ..domain import gameday
 from ..protocol.messages import wartune_pb2 as pb
 from ..templates.repository import GameTemplates, Row
+from . import offline
 
 log = structlog.get_logger(__name__)
 
@@ -111,6 +112,9 @@ def window(templates: GameTemplates, now: datetime) -> tuple[datetime, datetime]
     ``CampaignInfo`` tem só a primeira e a ajuda diz até 10:30; vale a config, que é o que o relógio do cliente usa.
     """
     local = gameday.local(now)
+    if offline.always_open_events():
+        start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+        return start, start + timedelta(days=1)
     days = {d.strip() for d in _config(templates, "Vehicle_Day", "1,2,3,4,5,6,7").split(",")}
     if str(local.isoweekday()) not in days:
         return None
@@ -280,11 +284,14 @@ class Match:
         rnd: random.Random | None = None,
         tiles: TankMap | None = None,
         rules: Mapping[str, Any] | None = None,
+        solo: bool = False,
     ) -> None:
         self.templates, self.start, self.end, self.deliver = templates, start, end, deliver
         self.rules = MATCH_RULES | dict(rules or {})
         self.rnd = rnd or random.Random()
         self.tiles = tiles
+        self.solo = solo
+        self.boss_killed = False
         self.seats: dict[int, int] = {}  # player_id -> time (reservado na fila, antes de entrar)
         self.tanks: dict[int, Tank] = {}
         self.nodes: dict[int, Node] = {}
@@ -294,7 +301,7 @@ class Match:
         self.revive_every = timedelta(seconds=max(1, revive))
         self.next_revive = start + self.revive_every
         self.next_refresh = start
-        self.boss_at: datetime | None = start + timedelta(seconds=BOSS_AFTER)
+        self.boss_at: datetime | None = start + timedelta(seconds=30 if solo else BOSS_AFTER)
         self.boss_next: datetime | None = None
         self.strike: tuple[datetime, int, int] | None = None
         self.over = False
@@ -562,6 +569,13 @@ class Match:
     def ended(self, now: datetime) -> bool:
         if self.over:
             return True
+        if self.solo:
+            return (
+                now >= self.end
+                or abs(self.scores[RED] - self.scores[BLUE]) >= LEAD_END
+                or not self.tanks
+                or self.boss_killed
+            )
         sides = {t.team for t in self.tanks.values()}
         return now >= self.end or abs(self.scores[RED] - self.scores[BLUE]) >= LEAD_END or len(sides) < 2
 
@@ -688,6 +702,8 @@ class Match:
         if src is not None:
             self._points(src, dmg // self.rules["score_damage"] + (self.rules["score_boss"] if n.hp <= 0 else 0))
         if n.hp <= 0:
+            if n.type == NODE_BOSS:
+                self.boss_killed = True
             self._remove_node(n)
         else:
             self.all(
@@ -905,7 +921,7 @@ class Arena:
         placed: list[tuple[Match, list[int], int]] = []
         for group in list(self.queue):
             for m in self.matches:
-                if m.over or m.end != window[1]:
+                if m.over or (not offline.always_open_events() and m.end != window[1]) or now >= m.end:
                     continue
                 team = m.team_for(len(group))
                 if team is not None:
@@ -920,8 +936,11 @@ class Arena:
             if size[team] + len(group) <= TEAM_SIZE:
                 sides[team].append(group)
         total = sum(len(g) for gs in sides.values() for g in gs)
-        if sides[RED] and sides[BLUE] and total >= int((MATCH_RULES | dict(rules or {}))["min_players"]):
-            m = Match(templates, now, window[1], deliver, rnd=rnd, tiles=tiles, rules=rules)
+        min_players = 1 if offline.solo_mode() else int((MATCH_RULES | dict(rules or {}))["min_players"])
+        if sides[RED] and (sides[BLUE] or min_players <= 1) and total >= min_players:
+            solo_match = not sides[BLUE]
+            end = min(window[1], now + timedelta(minutes=15)) if offline.always_open_events() else window[1]
+            m = Match(templates, now, end, deliver, rnd=rnd, tiles=tiles, rules=rules, solo=solo_match)
             self.matches.append(m)
             for team, groups in sides.items():
                 for group in groups:

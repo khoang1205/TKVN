@@ -25,17 +25,19 @@ from __future__ import annotations
 from typing import Any
 
 from ...domain import gameday
+from ...domain.models import Quest
 from ...protocol.messages import wartune_pb2 as pb
 from ...templates.repository import GameTemplates, Row
 from .. import arena as A
 from .. import events as ev
 from .. import outer_city as oc
-from .. import rewards
+from .. import rewards, rules
 from ..battle import Battle
 from ..builders import login as b
 from ..router import router
 from ..session import GameSession
 from . import minijogo as mj
+from .army import send_quests
 from .campaign import CAMPAIGN_SCENE, S_BATTLE_REPORT, _report, player_hero
 from .player import S_ITEMS, hero_after_fight, hp_pack
 
@@ -100,10 +102,18 @@ def _data(s: GameSession) -> dict[str, Any]:
     return d
 
 
+def _limits(templates: GameTemplates) -> tuple[int, int]:
+    base = int(A.config(templates, "SinglePass_Count", 10))
+    extra = rules.dungeon_daily_limit()
+    return base, max(base, extra) if extra > 0 else base
+
+
 def _msg(s: GameSession, d: dict[str, Any]) -> pb.SinglePassMsg:
     msg = b.complete(pb.SinglePassMsg(userId=s.player_id, area=d["area"], maxIndex=d["max"]))
     msg.areaReward = ",".join(str(a) for a in d["paid"])
-    msg.count, msg.itemCount = d["count"], d["items"]
+    base, limit = _limits(s.ctx.templates)
+    count = d["count"] if limit <= base else max(0, base - (limit - d["count"]))
+    msg.count, msg.itemCount = count, d["items"]
     for index, rank in sorted(d["ranks"].items(), key=lambda kv: int(kv[0])):
         msg.rankInfo.add(index=int(index), rank=rank)
     return msg
@@ -127,7 +137,7 @@ async def attack(s: GameSession, index: int) -> None:
     assert snap is not None
     d = _data(s)
     row = stage(templates, CAMPAIGN, index)
-    limit = int(A.config(templates, "SinglePass_Count", 10))
+    _, limit = _limits(templates)
     reason = (
         "em batalha" if s.battle is not None
         else "fase não existe" if row is None
@@ -169,6 +179,7 @@ async def _over(s: GameSession, battle: Battle, won: bool, index: int) -> None:
     healed = hero_after_fight(s, battle.player.hp if battle.player is not None else None)
     d = _data(s)
     got: list[tuple[int, int]] = []
+    quests: list[Quest] = []
     rank = 0
     if won:
         rank = judge(s, battle)
@@ -179,6 +190,7 @@ async def _over(s: GameSession, battle: Battle, won: bool, index: int) -> None:
         if rank >= JUDGE_MAX > old:
             got += drops(templates, "BossRewards", Type=2, Floor=index)
         d["ranks"][str(index)] = max(old, rank)
+        quests = rules.quest_event(snap, templates, rules.SKY_TRAIL_CONDITION, 0, 1)
     report = _report(battle, won, 0)
     report.battleScene = rank or 1
     for t, n in got:
@@ -188,9 +200,10 @@ async def _over(s: GameSession, battle: Battle, won: bool, index: int) -> None:
     st = mj.store(snap, KEY, d, s.ctx.clock.now())
     leader = [snap.leader] if snap.leader is not None else []
     if got:
-        await mj.give(s, snap, got, st, *leader)
+        await mj.give(s, snap, got, st, *leader, *quests)
     else:
-        await s.ctx.characters.save(st, *leader)
+        await s.ctx.characters.save(st, *leader, *quests)
+    send_quests(s, quests)
     s.send(S_SINGLE_PASS, _msg(s, d))
 
 

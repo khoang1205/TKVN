@@ -113,3 +113,29 @@ async def test_group_buy_auto_settles_by_mail_after_the_edition(tmp_path: Path) 
         await shop.send_offers(s)
         await g.idle()
         assert len(await chars.read(lambda uow: uow.mails.by_receiver(g.user_id))) == len(mails)  # uma vez só
+
+
+async def test_group_buy_instant_deliver_and_one_day_vip_card(tmp_path: Path) -> None:
+    from wartune_server.game.handlers import shop, vip
+
+    async with logged_in(tmp_path, novice=19000, clock=FakeClock(NOW)) as g:
+        _set(g, cycleDays=1, buyHours=24, instantDeliver=True)
+        snap = _snap(g)
+        snap.character.point = 1000
+        card = await _offer(g)
+        assert card.maxCount == 999999  # evita 0 >= -1 no cliente (GroupBuyView.rengouHandler)
+
+        before = bag.count_of(snap, card.templateId)
+        got = await _send(g, card.id, 1)
+        state = pb.GrouponShopMsg.FromString(_last(got, 4559))
+        assert state.buyCount == 1 and state.isReward is True
+        assert bag.count_of(snap, card.templateId) == before + card.counts
+        assert group_draw.left(snap) == 1
+
+        # Cartão VIP de 1 dia (2031204: Property1=12, Property2=1 dia, Property3=0)
+        added = bag.add(snap, g.server.services.templates, 2031204, 1, NOW)
+        await g.server.services.characters.save(*added)
+        g.client.send(5006, pb.ItemUseMsg(bagType=1, pos=added[0].pos, count=1))
+        await g.idle()
+        assert vip.is_vip(snap, NOW) is True
+

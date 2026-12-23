@@ -26,7 +26,7 @@ import structlog
 
 from ...domain.models import EventState, Item
 from ...protocol.messages import wartune_pb2 as pb
-from .. import boss_fight, outer_city, rewards, space, titles
+from .. import boss_fight, offline, outer_city, rewards, space, titles
 from .. import events as ev
 from .. import guildwar as gw
 from ..battle import Battle, SharedHp
@@ -156,7 +156,7 @@ def _hp(war: gw.War, c: CampaignMap) -> pb.NodeHpListMsg:
     msg = pb.NodeHpListMsg()
     for camp, node in c.nodes.items():
         if node["masterType"] == gw.WARD:
-            msg.nodeHp.add(nodeId=camp, currentHp=war.side(int(node["param1"])).hp, totalHp=gw.TOWER_HP)
+            msg.nodeHp.add(nodeId=camp, currentHp=war.side(int(node["param1"])).hp, totalHp=war.tower_hp)
     return msg
 
 
@@ -224,8 +224,23 @@ def _start(ctx: GameContext, guild_id: int) -> gw.War | None:
     other, side, _ = pair
     red, blue = (guild_id, other) if side == gw.RED else (other, guild_id)
     g = ctx.guilds.guilds
-    war = gw.War(gw.Side(red, g[red].name, gw.RED), gw.Side(blue, g[blue].name, gw.BLUE), opened)
-    ctx.guilds.wars[red] = ctx.guilds.wars[blue] = war
+    hp = gw.tower_hp()
+    red_name = g[red].name if red in g else gw.VIRTUAL_ENEMY_NAME
+    blue_name = g[blue].name if blue in g else gw.VIRTUAL_ENEMY_NAME
+    war = gw.War(
+        gw.Side(red, red_name, gw.RED, hp=hp),
+        gw.Side(blue, blue_name, gw.BLUE, hp=hp),
+        opened,
+        gates_open=offline.always_open_events(),
+        last_tick=now if offline.always_open_events() else None,
+        tower_hp=hp,
+        win_lead=gw.win_lead(),
+        duration=ends - opened,
+    )
+    if red > 0:
+        ctx.guilds.wars[red] = war
+    if blue > 0:
+        ctx.guilds.wars[blue] = war
     war.ticker = asyncio.get_running_loop().create_task(_clock(ctx, war))
     return war
 
@@ -609,7 +624,7 @@ async def settle(ctx: GameContext, war: gw.War) -> None:
     ``result1``. Quem está numa luta sai com ela cancelada (como a saída do mapa)."""
     war.settled = True
     win, lose = war.side(war.winner), war.enemy(war.side(war.winner))
-    lead = gw.WIN_LEAD if win.score - lose.score >= gw.WIN_LEAD else win.score - lose.score
+    lead = war.win_lead if win.score - lose.score >= war.win_lead else win.score - lose.score
     text = WIN_TEXT.format(win=win.name, lead=lead, lose=lose.name)
     present: dict[int, int] = {}  # lado -> quantos estavam no mapa no fim
     for o in players_on(ctx, war):

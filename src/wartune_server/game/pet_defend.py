@@ -19,6 +19,7 @@ from ..domain import gameday
 from ..domain.models import EventState, PlayerSnapshot
 from ..templates.repository import GameTemplates
 from . import events as ev
+from . import offline
 
 BOSS_BASE, FLOOR_BASE = 5100, 20000
 COUNT_KEYS = ("pet_defend:middle", "pet_defend:high", "pet_defend:boss")  # EventState diário (05:00)
@@ -31,6 +32,8 @@ def _ints(templates: GameTemplates, name: str, default: str) -> list[int]:
 
 
 def hours(templates: GameTemplates) -> list[int]:
+    if offline.always_open_events():
+        return list(range(24))
     return _ints(templates, "pet_island_defend_hour", "1,4,7,10,13,16,19,22")
 
 
@@ -39,7 +42,8 @@ def max_counts(templates: GameTemplates) -> list[int]:
 
 
 def max_rage(templates: GameTemplates) -> int:
-    return int(ev.config(templates, "pet_island_defend_boss_rage", "100") or 100)
+    base = int(ev.config(templates, "pet_island_defend_boss_rage", "100") or 100)
+    return min(base, 20) if offline.solo_mode() else base
 
 
 def rage_add(templates: GameTemplates, kind: int) -> int:

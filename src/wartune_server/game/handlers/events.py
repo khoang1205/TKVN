@@ -16,6 +16,7 @@ from .. import bag, castle, guild, rewards, rules, titles, torres
 from .. import events as ev
 from ..builders import login as b
 from ..builders.player import quest_update
+from ..localization import localize_text
 from ..router import router
 from ..session import GameSession
 from . import campaign, gemmaze, hero, minigames, offer, shop, stars, systems, tower, vip
@@ -156,15 +157,15 @@ async def leave(s: GameSession) -> None:
 # ---------------------------------------------------------------- SumActive (4475/4476/8586)
 
 
-def active_info(a: ev.Active) -> pb.SumActiveinfoMsg:
+def active_info(a: ev.Active, language: str = "en") -> pb.SumActiveinfoMsg:
     """A atividade como o oficial manda no 4475 (tutorial_en #60-#67)."""
     info = pb.SumActiveinfoMsg(
         activeId=a.active_id,
         beginDate=b.fmt_time(a.begin),
         endDate=b.fmt_time(a.end),
-        title=a.title,
-        detail=a.detail,
-        conditionDetail=a.condition_detail,
+        title=localize_text(a.title, language),
+        detail=localize_text(a.detail, language),
+        conditionDetail=localize_text(a.condition_detail, language),
         getway=a.getway,
         activeType=a.active_type,
         startTime=b.fmt_time(a.begin),
@@ -188,15 +189,17 @@ def _send_actives(s: GameSession) -> None:
     actives = s.ctx.events.listed(now)
     pages: list[list[pb.SumActiveinfoMsg]] = [[]]
     size = 0
-    for info in map(active_info, actives):
+    for active in actives:
+        info = active_info(active, s.ctx.language)
         n = info.ByteSize() + 3  # + a etiqueta e o tamanho do campo
         if pages[-1] and size + n > PAGE_BYTES:
             pages.append([])
             size = 0
         pages[-1].append(info)
         size += n
+    stamp = s.ctx.events.data_stamp + (1 if s.ctx.language == "vi" else 0)
     for n, page in enumerate(pages, 1):
-        msg = pb.SumActivesMsg(dataStamp=s.ctx.events.data_stamp, curPage=n, maxPage=len(pages), actives=page)
+        msg = pb.SumActivesMsg(dataStamp=stamp, curPage=n, maxPage=len(pages), actives=page)
         s.send(S_SUM_TEMP, b.complete(msg))
     _sum_data(s, actives)
 

@@ -31,7 +31,7 @@ from typing import Any
 
 from ...domain import gameday
 from ...protocol.messages import wartune_pb2 as pb
-from .. import rewards
+from .. import offline, rewards
 from ..builders import login as b
 from ..router import router
 from ..session import GameContext, GameSession
@@ -89,6 +89,8 @@ def _secs(c: dict[str, Any]) -> tuple[int, int, int]:
 def _start(c: dict[str, Any], now: datetime) -> datetime | None:
     """Começo da edição de hoje (hora do jogo), se hoje é dia de quiz."""
     local = gameday.local(now)
+    if offline.always_open_events():
+        return local.replace(minute=0 if local.minute < 30 else 30, second=0, microsecond=0)
     hour, minute = (int(x) for x in str(c["start"]).split(":"))
     if local.weekday() not in c["weekdays"]:
         return None

@@ -259,3 +259,212 @@ def test_transforma_com_3000_gasta_150_e_desfaz_no_zero() -> None:
     b._act(hero, bt.UNMORPH)
     assert not b.morphed and hero.skills == [30711, 30811]
     assert not any(x.row["Id"] == "731201" and x.active for x in b.buffs)
+
+
+def _archer_battle(
+    skills: list[int],
+    *,
+    soldiers: list[dict[str, Any]] | None = None,
+    heroes: list[dict[str, Any]] | None = None,
+    patk: int = 400,
+    force_hit: int = 100,
+    seed: int = 1,
+) -> tuple[bt.Battle, list[tuple[int, Message]]]:
+    sent: list[tuple[int, Message]] = []
+    spec: dict[str, Any] = {
+        "battleType": 6,
+        "mapTempId": 1021,
+        "attackModel": 2,
+        "soldiers": soldiers
+        if soldiers is not None
+        else [
+            {"livingId": 5, "tempId": 2011, "type": 1, "side": 2, "pos": 1, "initHp": 2000, "hp": 2000},
+            {"livingId": 6, "tempId": 2011, "type": 1, "side": 2, "pos": 3, "initHp": 2000, "hp": 2000},
+        ],
+        "heroes": heroes if heroes is not None else [],
+        "player": {"livingId": 3, "pos": 4},
+    }
+    msg = pb.HeroMsg(livingId=3, userId=1, tempId=2, side=1, pos=4, maxHp=1000, hp=1000, sp=100)
+    msg.skillId.extend(skills)
+    stats = {"PhyAttack": patk, "PhyDefence": 50, "MagicAttack": 4, "MagicDefence": 50, "ForceHit": force_hit, "Parry": 10}
+    player = bt.PlayerHero(msg, stats, 20000)
+
+    async def end(*_: Any) -> None: ...
+
+    b = bt.Battle(spec, player, _templates(), FakeClock(), lambda c, m: sent.append((c, m)), end, rng=random.Random(seed))
+    b.formula |= {"spread": 0.0, "block_base": 1.0}
+    return b, sent
+
+
+@needs_templates
+def test_archer_multishot_fires_two_arrows_and_crits() -> None:
+    """Skill 2 do Arqueiro (Multi-shot 20811 / QTE 20812): dispara 2 flechas com crítico garantido (+100%)."""
+    # 2 inimigos -> 1 flecha em cada, ambas críticas, cada uma com 45% + 25 completo
+    b, sent = _archer_battle([20711, 20811])
+    b._act(_unit(b, 3), 20811)
+    atk = sent[-1][1]
+    assert isinstance(atk, pb.AttackOrderMsg)
+    assert len(atk.damages) == 2
+    assert [(d.livingId, d.order, d.extraData) for d in atk.damages] == [(5, 0, 1), (6, 0, 1)]
+    assert all(d.damageValue > 100 for d in atk.damages)
+
+    # 1 inimigo vivo -> 2 flechas sequenciais no mesmo alvo (order 0 e order 1 para ShootActionSkill.createCopyFrameData)
+    b1, sent1 = _archer_battle([20711, 20811], soldiers=[{"livingId": 5, "tempId": 2011, "type": 1, "side": 2, "pos": 1, "initHp": 2000, "hp": 2000}])
+    b1._act(_unit(b1, 3), 20811)
+    atk1 = sent1[-1][1]
+    assert isinstance(atk1, pb.AttackOrderMsg)
+    assert [(d.livingId, d.order, d.extraData) for d in atk1.damages] == [(5, 0, 1), (5, 1, 1)]
+
+    # Variante QTE (20812 Multi-shot - C) herda crítico +100% e dispara 2 flechas
+    b1._act(_unit(b1, 3), 20812)
+    atk_qte = sent1[-1][1]
+    assert isinstance(atk_qte, pb.AttackOrderMsg)
+    assert [(d.livingId, d.order, d.extraData) for d in atk_qte.damages] == [(5, 0, 1), (5, 1, 1)]
+    assert atk_qte.damages[0].damageValue > atk1.damages[0].damageValue
+
+
+@needs_templates
+def test_archer_growth_and_armor_defence_formula() -> None:
+    """Arqueiro ganha +3 Força por nível (não Armadura) e 1 Armadura (Agility) soma +4 PDEF e +4 MDEF."""
+    from wartune_server.domain.models import Hero
+    from wartune_server.game import rules
+
+    assert rules.GROWTH[2]["power"] == 3 and rules.GROWTH[2]["agility"] == 1
+    tpl = _templates().hero(2)
+    archer = Hero(1, 2, "Arqueiro", grades=10, power=32, agility=10, intellect=1, captain=190, physique=14)
+    base = HeroStats.of(archer, tpl)
+    assert base.total["PhyAttack"] == 4 * 32
+    assert base.total["PhyDefence"] == 32 + 4 * 10
+    assert base.total["MagicDefence"] == 1 + 4 * 10
+
+    with_armor = HeroStats.of(archer, tpl, bonuses=[{"Agility": "25"}])
+    assert with_armor.total["PhyDefence"] - base.total["PhyDefence"] == 100
+    assert with_armor.total["MagicDefence"] - base.total["MagicDefence"] == 100
+
+
+@needs_templates
+def test_archer_acumen_lifesteal_poison_armor_piercer_and_death_star() -> None:
+    """Passiva Acumen (20111), Bloodthirsty Strike (20311), Poison Arrow (21311), Armor Piercer (21511), Death Star (21111)."""
+    # Acumen (+3 fúria por crítico) dispara 2x no Multi-shot (+6 fúria além do custo -10)
+    b, sent = _archer_battle([20111, 20811, 20311, 21311, 21511, 21111, 20611])
+    hero = _unit(b, 3)
+    b._act(hero, 20811)
+    assert hero.sp == 100 - 10 + 6  # 2 críticos x 3 fúria
+
+    # Bloodthirsty Strike (20311): cura 50% do dano causado
+    hero.hp = 500
+    b._act(hero, 20311)
+    assert hero.hp > 500
+
+    # Poison Arrow (21311): aplica DoT baseado no PATK (tipo 35) que dá dano no turno do inimigo
+    foe = _unit(b, 5)
+    b._act(hero, 21311)
+    hp_before = foe.hp
+    b._turn_buffs(foe)
+    assert foe.hp < hp_before
+
+    # Armor Piercer (21511): mira a fileira de trás (pos 3 -> livingId 6) e empilha -100 PDEF
+    rear = _unit(b, 6)
+    pdef_before = b._stat(rear, "PhyDefence")
+    b._act(hero, 21511)
+    b._act(hero, 21511)
+    assert b._stat(rear, "PhyDefence") == pdef_before - 200
+    pierce = next(x for x in b.buffs if x.target == 6 and x.row["Id"] == "21511")
+    assert pierce.pressed == 2
+
+    # Scatter Shot (20611): 0 dano de HP e dissipa buff positivo do inimigo
+    b._apply(rear, rear, 11411)  # buff positivo (AttackData 1)
+    hp_rear = rear.hp
+    b._act(hero, 20611)
+    assert rear.hp == hp_rear
+    assert not any(x.target == 6 and x.row["Id"] == "11411" and x.active for x in b.buffs)
+
+    # Delphic Death Star (21111, AO 16): acerta 2 a 4 inimigos
+    b.formula["target_random"] = 1.0
+    b._act(hero, 21111)
+    death_atk = sent[-1][1]
+    assert isinstance(death_atk, pb.AttackOrderMsg)
+    assert len({d.livingId for d in death_atk.damages}) == 2
+
+
+@needs_templates
+def test_mage_heals_ally_buffs_and_warrior_self_buffs() -> None:
+    """Restoration/Blessed Light curam aliados; Apollo's Shield/Suntoria/Purification não batem em inimigos; 11111 dá fúria ao próprio."""
+    sent: list[tuple[int, Message]] = []
+    spec: dict[str, Any] = {
+        "battleType": 6,
+        "mapTempId": 1021,
+        "attackModel": 2,
+        "soldiers": [
+            {"livingId": 1, "tempId": 10101, "type": 1, "side": 1, "pos": 1, "initHp": 500, "hp": 200},
+            {"livingId": 5, "tempId": 2011, "type": 1, "side": 2, "pos": 1, "initHp": 1000, "hp": 1000},
+        ],
+        "heroes": [],
+        "player": {"livingId": 3, "pos": 6},
+    }
+    msg = pb.HeroMsg(livingId=3, userId=1, tempId=3, side=1, pos=6, maxHp=800, hp=600, sp=100)
+    msg.skillId.extend([30411, 31211, 31311, 31411, 30611, 11411, 10411, 11111])
+    stats = {"PhyAttack": 200, "PhyDefence": 100, "MagicAttack": 300, "MagicDefence": 100, "ForceHit": 10, "Parry": 10}
+    player = bt.PlayerHero(msg, stats, 30000)
+
+    async def end(*_: Any) -> None: ...
+
+    b = bt.Battle(spec, player, _templates(), FakeClock(), lambda c, m: sent.append((c, m)), end, rng=random.Random(1))
+    b.formula |= {"spread": 0.0}
+    hero, ally, foe = _unit(b, 3), _unit(b, 1), _unit(b, 5)
+    # Passivas com SkillPropertyTempInfos + BufferIds (10411 Divine Blessing, 30411 Healing Empowerment) somam stats
+    assert hero.stats["PhyDefence"] == 110 and hero.stats["MagicDefence"] == 110 and hero.max_hp == 880
+
+    # Restoration (31211): cura o aliado com menor % de HP (ally: 200/500 = 40%) sem tocar no inimigo
+    b._act(hero, 31211)
+    assert ally.hp > 200 and foe.hp == 1000
+
+    # Blessed Light (31411): cura todos os aliados (ally e hero)
+    hero.hp = 500
+    ally_hp = ally.hp
+    b._act(hero, 31411)
+    assert hero.hp > 500 and ally.hp > ally_hp and foe.hp == 1000
+
+    # Apollo's Shield (11411) e Suntoria (31311): aplicam nos aliados, 0 dano no inimigo
+    b._act(hero, 11411)
+    assert foe.hp == 1000
+    assert any(x.target == 1 and x.row["Id"] == "11411" and x.active for x in b.buffs)
+    assert not any(x.target == 5 and x.row["Id"] == "11411" for x in b.buffs)
+
+    # Enhanced Delphic Destroyer (11111): se disparar o +30 de fúria (11301), vai para o próprio herói, não para o inimigo
+    b.rng.random = lambda: 0.0  # type: ignore[method-assign]
+    hero.sp = 100
+    foe_sp = foe.sp
+    b._act(hero, 11111)
+    assert hero.sp == 30 and foe.sp == foe_sp
+
+
+@needs_templates
+async def test_sem_10007_a_luta_comeca_no_prazo(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bt, "LOAD_TIMEOUT", 0.1)
+    b, sent = _battle()
+    b.start()
+    await asyncio.sleep(0.4)
+    b.cancel()
+    assert bt.S_START in [code for code, _ in sent]
+
+
+@needs_templates
+async def test_erro_na_simulacao_encerra_a_luta_como_derrota(monkeypatch: pytest.MonkeyPatch) -> None:
+    b, sent = _battle()
+    results: list[bool] = []
+
+    async def boom() -> bool:
+        raise RuntimeError("boom")
+
+    async def end(_: bt.Battle, won: bool) -> None:
+        results.append(won)
+
+    monkeypatch.setattr(b, "_fight", boom)
+    monkeypatch.setattr(b, "_on_end", end)
+    b.load_over()
+    b.start()
+    assert b._task is not None
+    await b._task
+    assert results == [False]
+    assert sent[-1][0] == bt.S_OVER

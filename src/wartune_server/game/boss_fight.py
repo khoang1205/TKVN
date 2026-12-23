@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from ..domain.models import WorldBossFight, WorldBossWound
 from ..domain.repositories import UnitOfWork
@@ -26,7 +26,7 @@ from ..domain.world import World, WorldBoss
 from ..protocol.messages import wartune_pb2 as pb
 from ..services.characters import CharacterService
 from ..templates.repository import GameTemplates
-from . import worldboss
+from . import offline, worldboss
 
 # (cliente) buffTip, buffGradeTip; CampaignBufferTemps 701-720
 INSPIRE_STEP, INSPIRE_BONUS, INSPIRE_MAX = 500_000, 500, 20
@@ -110,11 +110,17 @@ class Pool:
 
 def next_hp(boss: WorldBoss, fight: WorldBossFight) -> int:
     """Vida cheia da próxima janela: cresce se morreu rápido, cai se não morreu (internet: a wiki; % dedução)."""
+    min_hp = offline.scale_world_boss_hp(boss.min_hp)
     if fight.killed_at is not None:
         # "under 10 minutes" conta do nascimento; ``opened_at`` é o mapa aberto, ``SPAWN_GAP`` antes
-        fast = (fight.killed_at - fight.opened_at - worldboss.SPAWN_GAP).total_seconds() < boss.fast_seconds
-        return fight.total_hp * (100 + boss.grow_pct) // 100 if fast else fight.total_hp
-    return max(boss.min_hp, fight.total_hp * (100 - boss.shrink_pct) // 100)
+        gap = worldboss.SPAWN_GAP if not offline.always_open_events() else timedelta(0)
+        fast = (fight.killed_at - fight.opened_at - gap).total_seconds() < boss.fast_seconds
+        grown = fight.total_hp * (100 + boss.grow_pct) // 100 if fast else fight.total_hp
+        if offline.world_boss_hp_percent() < 100:
+            cap = offline.scale_world_boss_hp(boss.base_hp) * 2
+            return max(min_hp, min(grown, cap))
+        return grown
+    return max(min_hp, fight.total_hp * (100 - boss.shrink_pct) // 100)
 
 
 @dataclass(frozen=True)
@@ -216,7 +222,13 @@ async def _load(uow: UnitOfWork, boss: WorldBoss, opened: datetime) -> Pool:
     fight = await uow.world_boss.fight(boss.campaign_id, opened)
     if fight is None:
         last = await uow.world_boss.last(boss.campaign_id)
-        fight = WorldBossFight(boss.campaign_id, opened, last.next_hp if last and last.next_hp else boss.base_hp)
+        base_hp = offline.scale_world_boss_hp(boss.base_hp)
+        if offline.world_boss_hp_percent() < 100:
+            min_hp = offline.scale_world_boss_hp(boss.min_hp)
+            total_hp = max(min_hp, min(last.next_hp, base_hp * 2)) if last and last.next_hp else base_hp
+        else:
+            total_hp = last.next_hp if last and last.next_hp else base_hp
+        fight = WorldBossFight(boss.campaign_id, opened, total_hp)
         await uow.save(fight)
         await uow.flush()
     wounds = await uow.world_boss.wounds(fight.id or 0)

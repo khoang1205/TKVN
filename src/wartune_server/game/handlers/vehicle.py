@@ -17,7 +17,7 @@ from ...domain.repositories import UnitOfWork
 from ...protocol.messages import wartune_pb2 as pb
 from ...services import ledger
 from .. import mail as mailbox
-from .. import rules, space
+from .. import offline, rules, space
 from .. import vehicles as vh
 from ..builders import login as b
 from ..router import router
@@ -140,7 +140,7 @@ def _refusal(s: GameSession) -> str | None:
     win = vh.window(s.ctx.templates, now)
     if win is None:
         return NOT_OPEN
-    if (win[1] - now).total_seconds() < vh.LAST_ENTRY:
+    if not offline.always_open_events() and (win[1] - now).total_seconds() < vh.LAST_ENTRY:
         return vh.CLOSING
     if snap.character.grades < vh.MIN_LEVEL:
         return LOW_LEVEL

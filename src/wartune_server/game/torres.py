@@ -36,6 +36,7 @@ from . import events as ev
 
 KING, SPIRE = 300, 301  # Campaigns.SonTypes
 MAX_PER_DAY = 1  # KingTowerInfo.maxKingCount; PlayerMsg.trialMaxCount (builders/login)
+_daily_limit: int = 0
 SPIRE_LEED = 28  # LeedTemp "Enter the Spire" (PassCount 1): a devoção da entrada (handlers/events.leed_done)
 KING_KEY, KING_MAX_KEY = "king_tower", "king_tower:max"  # entradas de hoje; maior dificuldade vencida
 DAILY = {KING: KING_KEY, SPIRE: "spire"}  # EventState diário (``recover`` lê o "spire": Recuperar EXP sonType 5)
@@ -43,6 +44,15 @@ SPIRE_TOTAL = "spire:total"  # entradas na Spire desde sempre (guia de 7 dias, c
 TRIAL_SKILL = "TrialSkill"  # ConfigInfos: "101,3,3,45|102,3,3,45|104,3,3,45|103,1,1,95"
 SPIRE_EXP, SPIRE_CHESTS = 300_000, 7  # internet: EXP e baús por chefe (andar) da Spire
 SHOP_KEY = "spire_shop"  # EventState diário: JSON {skill: compradas hoje}
+
+
+def set_daily_limit(limit: int) -> None:
+    global _daily_limit
+    _daily_limit = max(0, int(limit))
+
+
+def max_per_day() -> int:
+    return max(MAX_PER_DAY, _daily_limit) if _daily_limit > 0 else MAX_PER_DAY
 
 
 def son(row: Mapping[str, Any]) -> int:
@@ -71,7 +81,7 @@ def enter(snap: PlayerSnapshot, row: Mapping[str, Any], now: datetime) -> tuple[
     """Gasta a entrada do dia se ainda houver. Devolve (com prêmio?, linhas a gravar)."""
     kind = son(row)
     st = ev.daily(snap, DAILY[kind], now)
-    if st.value >= MAX_PER_DAY:
+    if st.value >= max_per_day():
         return False, []
     st.value, st.updated_at = st.value + 1, now
     rows = [st]
@@ -103,8 +113,15 @@ def finish(snap: PlayerSnapshot, row: Mapping[str, Any], now: datetime) -> list[
 
 
 def king_msg(snap: PlayerSnapshot, now: datetime, **end: int) -> pb.KingTowerInfoMsg:
-    """4900: entradas de hoje e a maior dificuldade; ``end`` (currentIndex, currentStep, rewardCount) no fim."""
-    return pb.KingTowerInfoMsg(enterCount=used(snap, KING, now), maxIndex=best(snap), **end)
+    """4900: entradas de hoje e a maior dificuldade; ``end`` (currentIndex, currentStep, rewardCount) no fim.
+
+    O cliente fixa ``KingTowerInfo.maxKingCount = 1``; com limite diário maior que 1, envia 0 enquanto ainda houver
+    entradas e 1 ao esgotar para não bloquear antes da hora.
+    """
+    real = used(snap, KING, now)
+    limit = max_per_day()
+    shown = real if limit <= MAX_PER_DAY else max(0, MAX_PER_DAY - (limit - real))
+    return pb.KingTowerInfoMsg(enterCount=shown, maxIndex=best(snap), **end)
 
 
 def shop(templates: GameTemplates) -> list[tuple[int, int, int, int]]:

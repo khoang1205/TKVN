@@ -25,6 +25,7 @@ from ..session import GameSession
 from . import events, shop
 from .login import player_info
 from .pets import BASE_SLOTS, S_PETS, pets_msg, take_back
+from .player import CURRENCIES
 
 S_PICKUP, S_MAIL_UPDATE, S_DELETED, S_MAIL_CHECK, S_ITEMS, S_PLAYER = 114, 4131, 4132, 337, 115, 3
 SEND_COST = 100  # EmailControler.sendEmail: precisa de 100 de ouro
@@ -173,8 +174,14 @@ async def take_annexes(s: GameSession, msg: pb.MailMsg) -> None:
         carried = [_carried(snap, fetched, a.item_id) for a in wanted if a.item_id]
         sylphs = [i for i in carried if i is not None and i.template_id == SYLPH]
         carried = [i for i in carried if i is None or i.template_id != SYLPH]
-        ok = bool(wanted) and items.fits(snap, goods, now) and all(items.known(s.ctx.templates, t) for t, _ in goods)
-        ok = ok and None not in carried and len(bag.free_positions(snap, now)) >= len(carried) + len(goods)
+        coin_totals: dict[str, int] = {}
+        for template_id, count in goods:
+            if field := CURRENCIES.get(template_id):
+                coin_totals[field] = coin_totals.get(field, 0) + count
+        slots = len(carried) + sum(t > 0 for t, _ in goods)
+        ok = bool(wanted) and len(bag.free_positions(snap, now)) >= slots and None not in carried
+        ok = ok and all(items.known(s.ctx.templates, t) for t, _ in goods)
+        ok = ok and all(getattr(c, field) + count <= mailbox.MAX_AMOUNT for field, count in coin_totals.items())
         ok = ok and len(snap.pets) + len(sylphs) <= roster
         if ok:
             p0, g0 = c.point, c.gift_token
@@ -222,7 +229,7 @@ async def take_annexes(s: GameSession, msg: pb.MailMsg) -> None:
     s.send(S_PICKUP, result)
     update = pb.ReceiveMailMsg()
     for mail in mails:
-        update.mailInfos.append(mailbox.info_msg(mail, annexes, c.nickname or ""))
+        update.mailInfos.append(mailbox.info_msg(mail, annexes, c.nickname or "", language=s.ctx.language))
     s.send(S_MAIL_UPDATE, update)
     if c.gold != before[0]:
         castle_yield(s)

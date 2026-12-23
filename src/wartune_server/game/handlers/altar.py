@@ -25,7 +25,7 @@ from typing import Any
 
 from ...domain.models import Consortia, Mail, MailType, WorldBossFight
 from ...protocol.messages import wartune_pb2 as pb
-from .. import boss_fight, space
+from .. import boss_fight, offline, space
 from .. import guild as gd
 from .. import mail as mailbox
 from ..battle import Battle, SharedHp
@@ -101,10 +101,17 @@ def _run(s: GameSession, guild: Consortia) -> Run | None:
     return run
 
 
+def _prep() -> timedelta:
+    return timedelta(seconds=10) if offline.always_open_events() else PREP
+
+
 def _wave_hp(ctx: GameContext, wave: int) -> int:
     """A vida do template (``GameHeroTemp.Live`` do herói) vezes o multiplicador e o número da onda."""
     hero = ctx.templates.get("GameHeroTemp", int(cfg(ctx)["hero"])) or {}
-    return max(1, int(hero.get("Live") or 1) * int(cfg(ctx)["hp_mult"]) * wave)
+    mult = int(cfg(ctx)["hp_mult"])
+    if offline.solo_mode():
+        mult = max(1, mult // 5)
+    return max(1, int(hero.get("Live") or 1) * mult * wave)
 
 
 def _spawn(ctx: GameContext, run: Run, now: datetime) -> None:
@@ -137,7 +144,7 @@ def report(ctx: GameContext, run: Run, s: GameSession) -> pb.AltarCampaignReport
     msg = pb.AltarCampaignReportMsg(
         altarDurability=run.durability, waveNum=run.wave, monsterCount=int(run.wave > 0 and run.pool.hp > 0),
         buffType=_buff_grade(ctx, run), userBuffType=run.got_buff.get(s.player_id, 0),
-        leftStartTime=max(0, int((run.opened + PREP - now).total_seconds() * 1000)),
+        leftStartTime=max(0, int((run.opened + _prep() - now).total_seconds() * 1000)),
     )  # fmt: skip
     for w in run.pool.ranking():
         msg.hurtOrder.add(userId=w.character_id, hurt=w.wound, isInAltar=w.character_id in inside)
@@ -222,7 +229,7 @@ async def clock(s: GameSession) -> None:
     if run is None or run.over:
         return
     changed = False
-    if run.wave == 0 and now >= run.opened + PREP:
+    if run.wave == 0 and now >= run.opened + _prep():
         _spawn(ctx, run, now)
         changed = True
     frozen = run.frozen_until is not None and now < run.frozen_until

@@ -87,6 +87,61 @@ async def test_first_map_battle_and_quest(tmp_path: Path) -> None:
         assert hero.grade == 2  # sem isso o cliente zera o nível e não aceita missões (NeedMinLevel)
 
 
+@pytest.mark.parametrize(
+    ("language", "bear_name", "line"),
+    [
+        ("en", "Gold Mountain Bear", "Oh, good. My dessert has arrived!"),
+        ("vi", "Gấu Núi Vàng", "Hay lắm! Món tráng miệng của ta đến rồi!"),
+    ],
+)
+async def test_bear_win_recovers_stalled_guide(
+    tmp_path: Path, language: str, bear_name: str, line: str
+) -> None:
+    async with logged_in(tmp_path, novice=12000, language=language) as g:
+        c = g.client
+        c.send(5127, pb.NoviceReqMsgMsg(type=1))
+        packets = await g.until(143)
+        nodes = pb.CampaignNodeListMsg.FromString(next(p for p in packets if p.code == 127).body)
+        assert next(node for node in nodes.node if node.campDataId == 1000106).nodeName == bear_name
+        gate = pb.CampaignReqMsg(paraInt1=1000108, paraBool1=True)
+        c.send(5125, gate)
+        assert 125 not in codes(await g.idle())
+
+        c.send(5125, pb.CampaignReqMsg(paraInt1=1000106, paraBool1=True))
+        plot = pb.PlotMsg.FromString((await g.until(138))[-1].body)
+        assert (plot.info[0].roleName, plot.info[0].text) == (bear_name, line)
+        assert plot.info[-1].param == "mapId:1820|nodeId:1000106|command:2"
+        c.send(5032, pb.CallBackReqMsg(mapId=1820, nodeId=1000106, cmd=2))
+        prepare = pb.BattlePrepareMsg.FromString((await g.until(157))[-1].body)
+        won = await g.fight(prepare)
+        report = pb.BattleReportMsg.FromString(next(p for p in won if p.code == 4103).body)
+        assert report.battleResult == 1
+        assert (14041, NORMAL) in {
+            (node.nodeId, node.nodeState)
+            for p in won if p.code == 128
+            for node in [pb.CampaignNodeUpdateMsg.FromString(p.body)]
+        }
+
+        # No 5017 from Flash. The win and the gate survive reconnecting first.
+        resumed = await g.connect()
+        resumed.client.send(5127, pb.NoviceReqMsgMsg(type=1))
+        await resumed.until(143)
+        resumed.client.send(5125, gate)
+        portal = await resumed.until(131)
+        assert [
+            pb.QuestFinishedRspMsg.FromString(p.body).templateId for p in portal if p.code == 52
+        ] == [10, 30]
+        room = pb.RoomCreatedMsg.FromString(next(p for p in portal if p.code == 125).body)
+        assert room.room.campaignId == 10002
+        assert 4124 in codes(portal)
+
+        restarted = await resumed.connect()
+        restarted.client.send(5127, pb.NoviceReqMsgMsg(type=1))
+        packets = await restarted.until(143)
+        room = pb.RoomCreatedMsg.FromString(next(p for p in packets if p.code == 125).body)
+        assert room.room.campaignId == 10002
+
+
 async def test_portal_chest_and_equip(tmp_path: Path) -> None:
     async with logged_in(tmp_path, novice=15300) as g:
         c = g.client

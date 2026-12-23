@@ -15,6 +15,7 @@ from ...templates.repository import Row
 from .. import rewards, rules, space
 from ..builders.player import quest_update
 from ..campaign import PET_ISLANDS, CampaignMap
+from ..localization import localize_text
 from ..router import router
 from ..session import GameSession
 from .campaign import ARMY_IDLE, leave_quarry, map_sync
@@ -62,9 +63,29 @@ def talk(s: GameSession, node_id: int, quests: Sequence[Quest] | None = None) ->
 
 @router.on(8688)
 async def enter_space(s: GameSession, _: pb.SimplePropertyMsg) -> None:
-    if s.snapshot is not None and s.snapshot.character.novice_process >= space.POST_TUTORIAL:
+    snap = s.snapshot
+    if snap is not None and snap.character.novice_process >= space.POST_TUTORIAL:
         s.campaign = None  # saiu do mapa em que estava (ilha dos pets) para a cidade do céu
     space.back(s)
+    # Q187 "Visit Cloud City" (nv 15, tipo 23 Para1 35200): avança 35200 -> 35400 ao entrar na Cidade do Céu
+    if snap is not None and snap.character.grades >= 15 and snap.character.novice_process == 35200:
+        has_visit_quest = any(
+            not q.completed
+            and any(
+                int(c["CondictionType"]) == rules.NOVICE_CONDITION and int(c["Para1"]) == 35200
+                for c in rules.conditions(s.ctx.templates, q.template_id)
+            )
+            for q in snap.quests
+        )
+        if has_visit_quest:
+            from .player import _player  # player importa este módulo
+
+            snap.character.novice_process = 35400
+            changed = rules.update_novice_quests(snap.quests, s.ctx.templates, snap.character.novice_process)
+            await s.ctx.characters.save(snap.character, *changed)
+            if changed:
+                s.send(S_QUESTS, quest_update(changed, rules.quest_bitmap(snap)))
+            _player(s)
 
 
 @router.on(8689)
@@ -118,13 +139,26 @@ async def _transfer(s: GameSession, node: Row) -> None:
     enter_pet_island(s, target)
 
 
+def _pet_island_map(map_id: int, language: str) -> CampaignMap:
+    data = pet_island()["maps"][str(map_id)]
+    nodes = {}
+    for original in data["nodes"]:
+        node = dict(original)
+        if language == "vi":
+            fields = ("nodeName", "param3", "param5") if node["masterType"] == 61 else ("nodeName",)
+            for field in fields:
+                if isinstance(label := node.get(field), str):
+                    node[field] = localize_text(label)
+        nodes[node["campDataId"]] = node
+    return CampaignMap(map_id, nodes, tuple(data["start"]))
+
+
 def enter_pet_island(s: GameSession, map_id: int) -> None:
     """Ilha dos pets como no oficial (só turco: peri_adasi_tp #3-#8): 140, 125, 21; o 127 e a patrulha dos pets
     selvagens (4122) saem no 5035 da cena carregada (``campaign.client_state``). Mapa por sessão com os nós da
     captura (#8). Sai pelo botão de sair (5025) ou indo ao space (8688).
     """
-    data = pet_island()["maps"][str(map_id)]
-    s.campaign = CampaignMap(map_id, {n["campDataId"]: dict(n) for n in data["nodes"]}, tuple(data["start"]))
+    s.campaign = _pet_island_map(map_id, s.ctx.language)
     space.leave(s)  # some da cidade do céu dos outros enquanto está na ilha
     s.send(S_MAP_SYNC, map_sync(s, ARMY_IDLE))
     room = pb.RoomCreatedMsg(createdType=ROOM_ENTER)

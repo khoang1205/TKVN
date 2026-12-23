@@ -155,9 +155,9 @@ def settle_maze(
             break
         c.gold -= gold_cost(templates, MAZE)
         floor = sweep.first + sweep.done
-        base = mz.floor_gp(cfg, floor) * (2 if tower.double else 1)  # TODO(inventado): o dobrado, como na luta
+        base = rules.scale_gp(mz.floor_gp(cfg, floor) * (2 if tower.double else 1))  # TODO(inventado): o dobrado, como na luta
         gp, world, rested = rules.exp_bonus(c, world_settings or {}, base)
-        rules.add_gp(snap, templates, gp)
+        rules.add_gp(snap, templates, gp, scaled=True)
         tower.gp += base
         tower.index = floor + 1
         kind = mz.kind_of(sweep.campaign_id) or mz.CATACOMBS
@@ -242,9 +242,9 @@ def settle(
         c.weary -= WEARY
         c.gold -= cost
         top = int(row.get("MaxLevel") or 0)
-        gp = 0 if top and c.grades > top else campaign.total_gp(int(row.get("BaseGp") or 0))
+        gp = 0 if top and c.grades > top else rules.scale_gp(campaign.total_gp(int(row.get("BaseGp") or 0)))
         gp += gp * vip_exp // 100
-        rules.add_gp(snap, templates, gp)
+        rules.add_gp(snap, templates, gp, scaled=True)
         c.gold += round_gold
         got, more, out = _round_drops(snap, templates, sweep, table, now, rng)
         if round_gold:

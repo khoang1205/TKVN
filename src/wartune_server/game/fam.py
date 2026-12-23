@@ -24,6 +24,7 @@ from ..domain import gameday
 from ..domain.models import Consortia, ConsortiaMember
 from ..templates.repository import GameTemplates
 from . import guild as gd
+from . import offline
 
 CALLED, CALLABLE, NO_OPER = 1, 2, 3  # ConsortiaSecretInfo GIVE_POWER_STATE, Call_STATE, NO_OPER_STATE
 TREE_SECONDS = 900  # remainGainTime
@@ -73,6 +74,8 @@ def invasion(store: dict[int, Invasion], guild_id: int, now: datetime) -> tuple[
 
 def invaders_up(now: datetime) -> bool:
     """Os Invasores ficam à vista só na primeira meia hora da onda."""
+    if offline.always_open_events():
+        return True
     return gameday.local(now).minute < INVADER_MINUTES
 
 

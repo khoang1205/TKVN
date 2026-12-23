@@ -177,7 +177,8 @@ class Character:
         """(sobram, máximo) das entradas de campanha em grupo hoje. Outro dia volta ao ``base``
         (``MultiCampaign_MaxCount``): o item de +1 vale só no dia em que foi usado."""
         if self.multi_copy_day == gameday.today(now):
-            return self.multi_copy_count, self.multi_copy_max
+            extra = max(0, base - self.multi_copy_max)
+            return self.multi_copy_count + extra, self.multi_copy_max + extra
         return base, base
 
 
@@ -554,6 +555,13 @@ class Mail:
     send_type: int = 1  # EmailInfo.SendType: 1 jogador, 2 GM/sistema (ícone de GM)
     read_at: datetime | None = None
     validity_days: int = 30
+
+
+@dataclass(eq=False)
+class GmMailReceipt:
+    request_id: str
+    signature: str
+    mail_id: int = 0  # Mantém o id original mesmo quando o jogador apaga o correio.
 
 
 @dataclass(eq=False)

@@ -37,8 +37,11 @@ def setup_logging(log_dir: Path, level: str = "INFO", packets: bool = True) -> N
             foreign_pre_chain=shared, processors=[structlog.stdlib.ProcessorFormatter.remove_processors_meta, renderer]
         )
 
+    renderer = (
+        structlog.dev.ConsoleRenderer() if sys.stdout.isatty() else structlog.dev.ConsoleRenderer(colors=False)
+    )
     console = logging.StreamHandler(sys.stdout)
-    console.setFormatter(formatter(structlog.dev.ConsoleRenderer(colors=sys.stdout.isatty())))
+    console.setFormatter(formatter(renderer))
 
     server_file = _rotating(log_dir / "server.log")
     server_file.setFormatter(formatter(structlog.processors.JSONRenderer(ensure_ascii=False)))

@@ -228,7 +228,7 @@ async def test_saida_vivo_nao_manda_4419_e_mantem_a_corrida(tmp_path: Path) -> N
 
 
 async def test_subir_andar_avanca_a_missao_38(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """(dedução) o portal para o andar seguinte conta a condição 38 (Para1 8001) uma vez."""
+    """O portal para o andar seguinte registra o recorde alcançado na condição 38 (cliente checkMazeRecord)."""
     async with logged_in(tmp_path, novice=READY) as g:
         s = g.server.online.get(g.user_id)
         assert s is not None
@@ -240,7 +240,7 @@ async def test_subir_andar_avanca_a_missao_38(tmp_path: Path, monkeypatch: pytes
 
         monkeypatch.setattr(rules, "quest_event", spy)
         rows = tw.floor_entered(s, 8002)
-        assert seen == [(rules.CATACOMBS_CONDITION, 8001, 1)]
+        assert seen == [(rules.CATACOMBS_CONDITION, 8001, 2)]
         assert len(rows) == 1
 
 

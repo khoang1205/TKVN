@@ -5,7 +5,7 @@ herói, equipamentos, missões. Quem chama grava as entidades alteradas (``Chara
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -24,8 +24,9 @@ from ..domain.models import (
     StarBag,
 )
 from ..templates.repository import GameTemplates, Row
-from . import buffs
+from . import buffs, torres
 from . import events as ev
+from . import maze as mz
 from .builders.login import QUEST_SITE_LEN, RESIST_COLS, HeroStats, hero_hp
 
 PLAYER_GRADE = "3"  # UpGradeTempInfo.Types do nível do jogador; Data = EXP do nível anterior até este
@@ -36,14 +37,14 @@ MAP_CONDITION = 37
 RUNE_STUDY, RUNE_COMBINE, RUNE_GRADE = 76, 77, 78  # símbolo aprendido (Para1 = RuneType), pedras gastas, grau
 WEAPON, CLOTH = "101", "104"  # ItemTempInfo.SonType
 WING, HAT, FASHION_CLOTH, FASHION_ARM = "109", "110", "112", "111"
+FASHION_SONS = (WING, HAT, FASHION_CLOTH, FASHION_ARM)
 HERO_BAGS = (BagType.RUNE, BagType.HONOR, BagType.HERO)  # bolsas do herói que somam atributos
 
-# ganho de atributos por nível, por JobType (1 guerreiro, 2 caçador, 3 mago). O mago foi medido na
-# captura inglesa (níveis 1 a 10, os 150 de builders/login.py); ponytail: guerreiro e caçador são o espelho
-# dele, trocar quando houver captura.
+# ganho de atributos por nível, por JobType (1 guerreiro, 2 caçador, 3 mago): guerreiro e caçador usam
+# Força (Power -> PhyAttack +4, PhyDefence +1) como atributo principal e Armadura (Agility -> PDEF/MDEF +4).
 GROWTH = {
     1: {"power": 3, "agility": 1, "captain": 10, "physique": 1},
-    2: {"agility": 3, "power": 1, "captain": 10, "physique": 1},
+    2: {"power": 3, "agility": 1, "captain": 10, "physique": 1},
     3: {"intellect": 3, "agility": 1, "captain": 10, "physique": 1},
 }
 
@@ -126,7 +127,8 @@ def equipment(snap: PlayerSnapshot, templates: GameTemplates) -> list[Row]:
             rows.append(strengthened(row, item.strengthen_grade))
         for skill in item.random_skills:
             if skill and (bonus := templates.get("SkillPropertyTempInfos", skill)) is not None:
-                rows.append(bonus)
+                if bonus.get("AddType") != "false":
+                    rows.append(bonus)
         for gem in item.joins:
             if gem > 0 and (stone := templates.get("ItemTempInfos", gem)) is not None:
                 rows.append(engraved(stone, snap.character.store_grade))
@@ -456,10 +458,14 @@ HERO_KILL_CONDITION = 26  # matar o chefe Para1 (GameHeroTemp); Para3 = campanha
 # (dedução) 25 conta os soldados do lado 2 da batalha vencida pelo tempId; nenhuma missão de 25 aponta para a 1001
 PAWN_KILL_CONDITION = 25  # matar Para2 soldados do tipo Para1 (PawnTempInfos) numa campanha
 SOLO_CONDITION = 31  # passar cena com Para1 jogadores (Campaigns.Capacity); (visto) tempinfos: 313 = 1, 371 = 2
+PAWN_LEVEL_CONDITION = 10  # evoluir tropa MasterType Para1 até o nível Para2 (cliente: checkPawnGrades)
+FORMATION_CONDITION = 34  # mudar a formação do exército (8276; cliente: checkSortPawn)
+CATACOMBS_CONDITION = 38  # recorde da Forgotten Catacombs (Para1 8001, Para2 = andar; cliente: checkMazeRecord)
 # Os de nível guardam o maior valor: evoluir tropa até Para2 (10) e os que o cliente confere pelo estado
-# 63: Devotion (total da atividade diária); 78: grau do símbolo; 14: passou a campanha (um sim, não soma)
+# 63: Devotion (total da atividade diária); 78: grau do símbolo; 14: passou a campanha (um sim, não soma); 38: Catacombs
 LEVEL_CONDITIONS = {
-    10,
+    PAWN_LEVEL_CONDITION,
+    CATACOMBS_CONDITION,
     63,
     RUNE_GRADE,
     FRIEND_CONDITION,
@@ -495,7 +501,6 @@ LOGIN_DAY_CONDITION = 39  # entrar num dia diferente do da aceitação (cliente:
 TALK_CONDITION = 85  # falar com o NPC do nó Para4 ("mapa,nó"): vem do 8692 ou do aceite (cliente: finishStory)
 # Tipos sem gancho (quem tem o sistema chama quest_event); nenhum pacote no cliente nem nas capturas para 33 e 48
 MINI_CLIENT_CONDITION = 33  # "Login/Use Mini-client" (missões 1 e 150); sem pacote nem texto no cliente: pendente
-CATACOMBS_CONDITION = 38  # passar a Forgotten Catacombs (Para1 8001, Para2 = vezes): gancho em campaign.py
 WORLDBOSS_DAMAGE_CONDITION = 41  # dano total no chefe mundial (missão 762, Para2 50000): gancho em worldboss.py
 BATTLEGROUND_JOIN_CONDITION = 44  # entrar numa battleground (758, 766): sistema de battleground ainda não existe
 BATTLEGROUND_KILL_CONDITION = 45  # kills na battleground (16, 767): idem
@@ -514,9 +519,7 @@ LOST_TREASURE_CONDITION = 89  # 925 "Lost Treasure": entrar na luta do mapa do t
 ARENA_PARTY_CONDITION = 16  # 421/422 "Arena (Party)": cada luta da sala PvP, vitória ou derrota (arena_grupo)
 # 858 "Soul Engraving": +1 por 8484 (items.use_store); (visto) 20261101-220132-1 #1970 condition_1 1 depois de um uso
 ENGRAVE_CONDITION = 58
-# Sem a ação no servidor (contam quando ela existir):
-# TODO(93): "Win a Sky Trail battle" 932 (General William, Cloud City): sistema não identificado; (dedução) candidato
-# as fases do SinglePass (8753/8755), que não existem (handlers/singlepass.py)
+# 932 "Win a Sky Trail battle": vitória numa fase do Sky Trails (singlepass._over)
 SKY_TRAIL_CONDITION = 93
 PROGRESS_FIELDS = ("progress", "progress_2", "progress_3", "progress_4")  # condition_1..4 do 112
 # bolsa: quantidade do item Para1 (templateId) >= Para2 (cliente: checkGoodsCount). O condition_N fica em 0: (visto)
@@ -550,14 +553,15 @@ def set_progress(q: Quest, k: int, value: int) -> None:
 
 
 def quest_goods_wanted(snap: PlayerSnapshot, templates: GameTemplates, template_id: int, campaign_id: int) -> bool:
-    """O drop ``template_id`` na campanha sai? Item de missão de coleta (tipo 27 com Para3 = a campanha) só com a
+    """O drop ``template_id`` na campanha sai? Item de missão de coleta (tipos 27 e 28 com Para3 = a campanha) só com a
     missão aberta: (visto) oficial_20261023-171155-1, Perene Bone (190) só na 2ª volta da 1003, depois do aceite
-    (#2949), e nenhum nas lutas depois da entrega (#3558: 103103, 103104, 103106); os outros drops saem sempre.
-    (dedução) para na entrega: o 5º (Para2) veio antes dela, então a captura não separa "missão fechada" de "já tem
-    os 5"."""
+    (#2949), e nenhum nas lutas depois da entrega (#3558: 103103, 103104, 103106); os outros drops saem sempre."""
+    if not campaign_id:
+        return True
     quests = {
         int(c["TemplateId"])
-        for c in templates.find("QuestCondictionInfos", CondictionType=27, Para1=template_id, Para3=campaign_id)
+        for kind in (27, 28)
+        for c in templates.find("QuestCondictionInfos", CondictionType=kind, Para1=template_id, Para3=campaign_id)
     }
     return not quests or any(q.template_id in quests and not q.completed for q in snap.quests)
 
@@ -588,6 +592,32 @@ def grade_steps(templates: GameTemplates, types: str = PLAYER_GRADE) -> list[tup
 
 
 EXP_BONUS = {"min_grade": 40, "world_percent": 1000}  # ``game_settings.exp_bonus`` (migração 0081)
+_exp_rate: int = 1
+_dungeon_daily_limit: int = 0
+
+
+def set_exp_rate(rate: int) -> None:
+    global _exp_rate
+    _exp_rate = max(1, int(rate))
+
+
+def exp_rate() -> int:
+    return _exp_rate
+
+
+def set_dungeon_daily_limit(limit: int) -> None:
+    global _dungeon_daily_limit
+    _dungeon_daily_limit = max(0, int(limit))
+    mz.set_daily_limit(_dungeon_daily_limit)
+    torres.set_daily_limit(_dungeon_daily_limit)
+
+
+def dungeon_daily_limit() -> int:
+    return _dungeon_daily_limit
+
+
+def scale_gp(gp: int) -> int:
+    return gp * _exp_rate if gp > 0 else gp
 
 
 def exp_bonus(c: Character, settings: Mapping[str, Any], base: int) -> tuple[int, int, int]:
@@ -623,8 +653,10 @@ def rest(c: Character, settings: Mapping[str, Any], gp: int) -> None:
         c.offline_seconds = 0
 
 
-def add_gp(snap: PlayerSnapshot, templates: GameTemplates, gp: int) -> int:
+def add_gp(snap: PlayerSnapshot, templates: GameTemplates, gp: int, *, scaled: bool = False) -> int:
     """Soma EXP ao jogador; sobe o nível dele e do líder. Devolve quantos níveis subiu."""
+    if not scaled:
+        gp = scale_gp(gp)
     c, leader = snap.character, snap.leader
     c.total_gp += gp
     grade, floor = 1, 0
@@ -776,21 +808,21 @@ def accept_quest(
     else:
         q.completed, q.added_at = False, now
         q.progress = q.progress_2 = q.progress_3 = q.progress_4 = 0
-    changed = [q, *update_novice_quests(snap, templates), *update_building_quests(snap, templates)]
+    changed = [q, *update_novice_quests(snap.quests, templates, snap.character.novice_process), *update_building_quests(snap, templates)]
     changed += update_state_quests(snap, templates, [q])
     return q, changed
 
 
-def update_novice_quests(snap: PlayerSnapshot, templates: GameTemplates) -> list[Quest]:
+def update_novice_quests(quests: Iterable[Quest], templates: GameTemplates, novice_process: int) -> list[Quest]:
     """Missões do tutorial (condição tipo 23) que passaram a cumprir a condição."""
     changed = []
-    for q in snap.quests:
+    for q in quests:
         if q.completed:
             continue
         for k, cond in enumerate(conditions(templates, q.template_id)):
             if int(cond["CondictionType"]) != NOVICE_CONDITION or progress_of(q, k):
                 continue
-            if snap.character.novice_process > int(cond["Para1"]):
+            if novice_process > int(cond["Para1"]):
                 set_progress(q, k, int(cond["Para2"]))
                 if q not in changed:
                     changed.append(q)
@@ -820,7 +852,7 @@ def update_building_quests(snap: PlayerSnapshot, templates: GameTemplates) -> li
         for k, cond in enumerate(conditions(templates, q.template_id)):
             if int(cond["CondictionType"]) != BUILDING_CONDITION:
                 continue
-            grade = min(grades.get(cond["Para1"], 0), int(cond["Para2"]))
+            grade = max(progress_of(q, k), min(grades.get(cond["Para1"], 0), int(cond["Para2"])))
             if grade != progress_of(q, k):
                 set_progress(q, k, grade)
                 if q not in changed:
@@ -836,10 +868,16 @@ def learned_runes(snap: PlayerSnapshot, templates: GameTemplates) -> list[Row]:
 
 
 def update_state_quests(snap: PlayerSnapshot, templates: GameTemplates, quests: list[Quest]) -> list[Quest]:
-    """Missões de estado: o cliente (TaskTemplate.checkMapId, checkRuneStudy, checkRuneGrade) julga pelo que
-    já existe, não pelo ato. Quem aceita depois do fato já nasce com o progresso dele (como as de prédio)."""
+    """Missões de estado: o cliente (TaskTemplate.checkMapId, checkRuneStudy, checkRuneGrade, checkPawnGrades,
+    checkMazeRecord) julga pelo que já existe, não pelo ato. Quem aceita depois do fato já nasce com o progresso."""
     changed = []
     runes = learned_runes(snap, templates)
+    pawn_levels: dict[int, int] = {}
+    for pawn in snap.pawns:
+        if (prow := templates.get("PawnTempInfos", pawn.template_id)) is not None:
+            master = int(prow.get("MasterType") or 0)
+            pawn_levels[master] = max(pawn_levels.get(master, 0), int(prow.get("Level") or 0))
+    catacombs = mz.record(snap, mz.CATACOMBS)
     for q in quests:
         if q.completed:
             continue
@@ -854,6 +892,17 @@ def update_state_quests(snap: PlayerSnapshot, templates: GameTemplates, quests: 
                 mine = [r for r in runes if para1 in (0, int(r["RuneType"]))]
                 value = len(mine) if kind == RUNE_STUDY else max((int(r["RuneGrade"]) for r in mine), default=0)
                 value = max(value, old)
+            elif kind == PAWN_LEVEL_CONDITION:  # checkPawnGrades: maior nível da tropa MasterType Para1
+                para1 = int(cond["Para1"])
+                level = max(pawn_levels.values(), default=0) if para1 == 0 else pawn_levels.get(para1, 0)
+                value = max(level, old)
+            elif kind == CATACOMBS_CONDITION:  # checkMazeRecord: towerInfo1.maxIndex >= Para2
+                value = max(catacombs, old)
+            elif kind == FORMATION_CONDITION:  # checkSortPawn: formação já alterada antes do aceite
+                if snap.leader is not None and snap.leader.fight_pos != 1:
+                    value = max(1, old)
+                else:
+                    continue
             else:  # bolsa (GOODS_CONDITIONS) fica em 0: o cliente conta a mochila (checkGoodsCount), quest_done também
                 continue
             if value != old:
@@ -927,8 +976,9 @@ def pay_quest_rewards(
     gp = int(row.get("RewardPlayGP", 0))
     if gp > 0 and row.get("TemplateType") == "1":  # bônus diário que a tela soma (TaskRewardViewII.as:207-209)
         gp += (c.grades - int(row["NeedMinLevel"])) * 500
+    gp = scale_gp(gp)
     gp, world, rested = exp_bonus(c, settings or {}, gp)
-    add_gp(snap, templates, gp)
+    add_gp(snap, templates, gp, scaled=True)
     c.gold += int(row.get("RewardGold", 0))
     c.strategy += int(row.get("RewardStrategy", 0))
     c.crystals += int(row.get("RewardCrystal", 0))
@@ -1032,7 +1082,8 @@ def config(templates: GameTemplates, name: str, default: str = "0") -> str:
 
 def copies_base(templates: GameTemplates) -> int:
     """Entradas de campanha em grupo por dia sem item (``ConfigInfos`` MultiCampaign_MaxCount = 1)."""
-    return int(config(templates, "MultiCampaign_MaxCount", "1"))
+    base = int(config(templates, "MultiCampaign_MaxCount", "1"))
+    return max(base, _dungeon_daily_limit) if _dungeon_daily_limit > 0 else base
 
 
 def upgrade_row(templates: GameTemplates, types: str, grade: int) -> Row | None:

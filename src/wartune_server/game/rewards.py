@@ -83,11 +83,12 @@ def grant(
     ainda: grave com ``characters.save``) e o texto ``Received: ...``."""
     c = snap.character
     new: list[Item] = []
-    for template_id, count in drops:
+    scaled = [(t, rules.scale_gp(n) if t == EXP else n) for t, n in drops]
+    for template_id, count in scaled:
         if (field := CURRENCIES.get(template_id)) is not None:
             setattr(c, field, getattr(c, field) + count)
         elif template_id == EXP:
-            rules.add_gp(snap, templates, count)
+            rules.add_gp(snap, templates, count, scaled=True)
         elif template_id == AMETHYST:
             add_amethyst(snap, count, datetime.now(UTC))  # só o updated_at; ``owners`` grava a linha
         else:
@@ -96,7 +97,7 @@ def grant(
             item.pos = rules.free_bag_pos(snap)
             snap.items.append(item)
             new.append(item)
-    return new, text(templates, drops, style)
+    return new, text(templates, scaled, style)
 
 
 def owners(snap: PlayerSnapshot) -> list[object]:

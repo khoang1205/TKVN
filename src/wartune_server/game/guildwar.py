@@ -20,6 +20,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
+from . import offline
+
+VIRTUAL_ENEMY_ID = -1
+VIRTUAL_ENEMY_NAME = "Legion"
+
 WAR_MAP = 4501  # (visto #2467) 125 campaignId
 RED, BLUE = 1, 2  # lado = ``param1`` dos nós; o vermelho entra no 450101 (20,100), o azul no 450103 (373,102, #3868)
 ENTRY, GATE, CAMP, WARD, MYSTERY, CHARIOT = 40, 53, 121, 141, 61, 151  # masterType dos nós do 127 (#2470)
@@ -46,9 +51,34 @@ BLESSING_HEAL = 0.3  # (visto #2472) "Restore 30% HP of the Ward Tower's Max HP.
 NO_DATE = "1969-12-31 16:00:00"  # (visto #2472) param1 do buff nunca usado
 
 
+def tower_hp() -> int:
+    return 200_000 if offline.solo_mode() else TOWER_HP
+
+
+def win_lead() -> int:
+    return 20 if offline.solo_mode() else WIN_LEAD
+
+
 def pairs(top: list[int]) -> dict[int, tuple[int, int, int]]:
-    """Guilda -> (adversária, lado, grupo) das 8 de maior poder (``top`` em ordem). Sem par, a guilda fica de fora."""
+    """Guilda -> (adversária, lado, grupo) das 8 de maior poder (``top`` em ordem). Sem par, a guilda fica de fora.
+    No modo offline solo/duo, pareia 2–4 guildas entre si ou com uma guilda virtual (``VIRTUAL_ENEMY_ID``)."""
     found: dict[int, tuple[int, int, int]] = {}
+    if offline.solo_mode() and top:
+        if len(top) >= GROUPS + 1:
+            for i in range(min(len(top), 2 * GROUPS) - GROUPS):
+                red, blue = top[i], top[i + GROUPS]
+                found[red], found[blue] = (blue, RED, i + 1), (red, BLUE, i + 1)
+            unmatched = [gid for gid in top[: 2 * GROUPS] if gid not in found]
+        else:
+            unmatched = list(top)
+        group = len(found) // 2 + 1
+        while len(unmatched) >= 2:
+            red, blue = unmatched.pop(0), unmatched.pop(0)
+            found[red], found[blue] = (blue, RED, group), (red, BLUE, group)
+            group += 1
+        if unmatched:
+            found[unmatched[0]] = (VIRTUAL_ENEMY_ID, RED, group)
+        return found
     for i in range(min(len(top), 2 * GROUPS) - GROUPS):
         red, blue = top[i], top[i + GROUPS]
         found[red], found[blue] = (blue, RED, i + 1), (red, BLUE, i + 1)
@@ -63,6 +93,8 @@ def group_of(top: list[int], guild_id: int) -> int:
 def window(now: datetime) -> tuple[datetime, datetime]:
     """(abertura, fim) da guerra de hoje. TODO(inventado): todo dia (a captura foi numa segunda-feira)."""
     day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if offline.always_open_events():
+        return day, day + timedelta(days=1)
     return day + timedelta(hours=OPEN_HOUR), day + timedelta(hours=END_HOUR)
 
 
@@ -106,14 +138,17 @@ class War:
     wounds_sent: Any = None  # o último 4460/4450 mandado (só manda de novo se mudou)
     wounds_at: datetime | None = None
     ticker: Any = None  # asyncio.Task do relógio da partida
+    tower_hp: int = TOWER_HP
+    win_lead: int = WIN_LEAD
+    duration: timedelta = field(default_factory=lambda: timedelta(hours=END_HOUR - OPEN_HOUR))
 
     @property
     def gates_at(self) -> datetime:
-        return self.opened + PREP
+        return self.opened if self.gates_open else self.opened + PREP
 
     @property
     def ends_at(self) -> datetime:
-        return self.opened + timedelta(hours=END_HOUR - OPEN_HOUR)
+        return self.opened + self.duration
 
     def sides(self) -> tuple[Side, Side]:
         return self.red, self.blue
@@ -182,7 +217,7 @@ class War:
                 if pid in self.wounds:
                     self.wounds[pid].wound += DEFEND_WOUND
         lead = self.red.score - self.blue.score
-        if not self.winner and abs(lead) >= WIN_LEAD:
+        if not self.winner and abs(lead) >= self.win_lead:
             self.winner = RED if lead > 0 else BLUE
         revived = sorted(self.dead)
         self.dead.clear()
@@ -203,7 +238,7 @@ class War:
         if template == INSPIRATION:
             me.inspired_at = now
         elif template == BLESSING:
-            me.hp = min(TOWER_HP, me.hp + int(TOWER_HP * BLESSING_HEAL))
+            me.hp = min(self.tower_hp, me.hp + int(self.tower_hp * BLESSING_HEAL))
 
     def rage(self, me: Side, player_id: int) -> bool:
         """Buff 1: a primeira luta do jogador depois da compra começa com a fúria; uma vez por compra."""

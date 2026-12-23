@@ -24,6 +24,7 @@ from .models import (
     FarmLand,
     FriendGroup,
     GameServer,
+    GmMailReceipt,
     Hero,
     Item,
     Mail,
@@ -121,6 +122,8 @@ class SnsRepository(Protocol):
 
 
 class MailRepository(Protocol):
+    async def gm_receipt(self, request_id: str) -> GmMailReceipt | None: ...
+    async def reserve_gm_receipt(self, receipt: GmMailReceipt) -> None: ...
     async def by_receiver(self, receiver_id: int, ids: list[int] | None = None) -> list[Mail]: ...
     async def annexes(self, mail_ids: list[int]) -> list[MailAnnex]: ...
 

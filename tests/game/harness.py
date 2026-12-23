@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote_from_bytes
 
 from aiohttp.test_utils import TestClient, TestServer
@@ -34,6 +35,7 @@ class Game:
     connect: Callable[[], Awaitable[Game]]  # mais um socket na mesma conta (relogin)
     http: TestClient  # type: ignore[type-arg]
     key: str  # chave da sessão HTTP (maillist etc.)
+    login_packets: list[Packet]
 
     async def until(self, code: int) -> list[Packet]:
         return await self.client.until(code)
@@ -65,7 +67,8 @@ class Game:
 
 @asynccontextmanager
 async def logged_in(
-    tmp_path: Path, novice: int, job_icon: int = 6, clock: Clock | None = None, timezone: str = "UTC"
+    tmp_path: Path, novice: int | None, job_icon: int = 6, clock: Clock | None = None, timezone: str = "UTC",
+    language: Literal["en", "vi"] = "en",
 ) -> AsyncIterator[Game]:
     """Servidor no ar e a conta "maga" logada. ``game.join("outro")`` loga mais um jogador."""
     settings = Settings(
@@ -74,6 +77,7 @@ async def logged_in(
         log_dir=tmp_path / "logs",
         skip_tutorial=False,
         game_timezone=timezone,
+        language=language,
         events_file=EVENTS,
         _env_file=None,  # type: ignore[call-arg]
     )
@@ -97,7 +101,8 @@ async def logged_in(
         nick = username.capitalize()
         reg = {"userid": user_id, "username": username, "nickname": nick, "sex": 0, "camp": 1, "icon": icon}
         await http.post("/visualizeregister", data=reg | {"key": key})
-        await services.characters.set_novice_process(user_id, novice)
+        if novice is not None:
+            await services.characters.set_novice_process(user_id, novice)
 
         return await socket_login(user_id, key)
 
@@ -107,13 +112,13 @@ async def logged_in(
         ekeys = os.urandom(8)
         client.send(20001, pb.LoginReqMsg(key=key, ekeys=list(ekeys)))
         client.rekey(ekeys)
-        await client.until(150)
+        packets = await client.until(150)
         client.send(8224, pb.PlayerDataMsg(user=True))
         # o 6, a cidade do céu (4595, depois do tutorial), o 4151 (tutorial_en #93-#94, oficial_20261023-171155-1 #92-#94)
         # e o fim do login, que termina no 4725 e no 4248/4776 logo depois (oficial_20261023-215937-1 #104-#110,
         # tutorial_en #101-#106)
-        await client.until(4776)
-        return Game(client, server, user_id, join, lambda: socket_login(user_id, key), http, key)
+        packets += await client.until(4776)
+        return Game(client, server, user_id, join, lambda: socket_login(user_id, key), http, key, packets)
 
     try:
         yield await join("maga")

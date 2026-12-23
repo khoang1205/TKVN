@@ -14,6 +14,7 @@ from __future__ import annotations
 from ...protocol.messages import wartune_pb2 as pb
 from .. import guild as gd
 from .. import guildwar as gw
+from .. import offline
 from ..builders import login as b
 from ..router import router
 from ..session import GameSession
@@ -41,7 +42,8 @@ async def altar_open(s: GameSession, msg: pb.ConsortiaAltarOpenReqMsg) -> None:
         return
     guild, now = mine[0], _now(s)
     cost = gd.config(s.ctx.templates, *cost_cfg)
-    if guild.levels < ALTAR_MIN_LEVEL or guild.offer < cost or gd.altar_state(guild, now) != gd.ALTAR_CLOSED:
+    min_level = 1 if offline.solo_mode() else ALTAR_MIN_LEVEL
+    if guild.levels < min_level or guild.offer < cost or gd.altar_state(guild, now) != gd.ALTAR_CLOSED:
         _refuse(s, 8541, "nível, riqueza ou já aberto hoje", nivel=guild.levels, riqueza=guild.offer)
         return
     guild.offer -= cost
@@ -84,7 +86,8 @@ async def gvg_groups(s: GameSession, _: object) -> None:
 
     g = s.ctx.guilds
     top = sorted(g.guilds.values(), key=lambda x: -g.fight_power(x.id or 0))[:GVG_GUILDS]
-    teams = pb.GuildGroupListMsg(isGuildSize=len(g.guilds) >= GVG_GUILDS)
+    min_guilds = 1 if offline.solo_mode() else GVG_GUILDS
+    teams = pb.GuildGroupListMsg(isGuildSize=len(g.guilds) >= min_guilds)
     order = pb.GuildGroupListMsg(orderTime=b.fmt_time(_now(s)))
     ids = [x.id or 0 for x in top]
     for i, x in enumerate(top, 1):

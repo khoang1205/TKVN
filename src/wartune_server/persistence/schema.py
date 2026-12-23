@@ -48,6 +48,7 @@ from ..domain.models import (
     FashionBook,
     FriendGroup,
     GameServer,
+    GmMailReceipt,
     Hero,
     Item,
     ItemLog,
@@ -558,6 +559,14 @@ mails = Table(
     Column("sent_at", UTCDateTime, nullable=False),
     Column("read_at", UTCDateTime),
     _int("validity_days", 30),
+)
+
+gm_mail_receipts = Table(
+    "gm_mail_receipts",
+    metadata,
+    Column("request_id", String(32), primary_key=True),
+    Column("signature", String(64), nullable=False),
+    Column("mail_id", Integer, nullable=False),
 )
 
 mail_annexes = Table(
@@ -1168,6 +1177,7 @@ def map_entities() -> None:
         (FriendGroup, friend_groups),
         (SnsProfile, sns_profiles),
         (Mail, mails),
+        (GmMailReceipt, gm_mail_receipts),
         (MailAnnex, mail_annexes),
         (MallListing, mall_listings),
         (MallBid, mall_bids),

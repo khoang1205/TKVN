@@ -239,9 +239,8 @@ async def tick(online: OnlinePlayers, since: datetime, now: datetime) -> None:
 @router.on(8513)
 async def vip_open(s: GameSession, msg: pb.VipOpenInfoMsg) -> None:
     """Abre/renova o VIP por ``days`` (31/93/186) pelo preço One/Three/Six_MonthPoint (só Balens livres).
-    *(cliente)* o inglês não manda o 8513: os botões do ``OpenSelfView`` vão para a página de pagamento
-    (``__joinVipHandler``; o ``__openVipHandler`` não está ligado) e o ``VIPFrame`` não cria o ``OpenFriendView``.
-    Fica para o GM e os testes. Com ``isFriend`` o VIP vai para ``friendId`` (online ou offline), pago por quem dá;
+    O CDN local envia 8513 após confirmar o período de 31 dias no OpenSelfView.
+    Com ``isFriend`` o VIP vai para ``friendId`` (online ou offline), pago por quem dá;
     o amigo recebe uma carta do sistema avisando."""
     snap = s.snapshot
     assert snap is not None
@@ -255,6 +254,8 @@ async def vip_open(s: GameSession, msg: pb.VipOpenInfoMsg) -> None:
     spent = ledger.spend(snap.character, _cfg(s, key), "vip", now, bound=False, ref=str(msg.days))
     if spent is None:
         s.log.info("8513 sem diamante", dias=msg.days)
+        if s.ctx.language == "vi":
+            alert(s, "Insufficient Balens")
         return
     accrue_gp(s, target, now)  # os dias do VIP pago anterior antes de mudar o fim
     st = ev.state(target, "vip", now)
@@ -336,7 +337,7 @@ async def use_trial_card(s: GameSession, item: Item, row: Mapping[str, str], n: 
     falta. Ordem do oficial (tutorial_en #3259-#3263): 115, 111, 4410 (``vipType`` 2), 3."""
     snap = s.snapshot
     assert snap is not None
-    hours = int(row.get("Property3") or 0) * n
+    hours = (int(row.get("Property3") or 0) or int(row.get("Property2") or 0) * 24) * n
     if hours <= 0:
         return False
     now = s.ctx.clock.now()

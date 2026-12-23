@@ -14,6 +14,8 @@ from typing import Any
 
 from ...protocol.messages import wartune_pb2 as pb
 from .. import arena_grupo as ag
+from .. import offline, rules
+from ..battle import Battle
 from ..builders import login as b
 from ..session import GameSession
 
@@ -36,12 +38,43 @@ def enter(s: GameSession) -> None:
         return
     other = next((o for pid in list(queue) if (o := _free(s, pid)) is not None), None)
     if other is None:
+        if offline.solo_mode():
+            _fight_bot(s)
+            return
         queue.append(s.player_id)
         # (visto, arena em grupo #19911) o mesmo aviso da procura de partida
         s.send(S_ALERT, pb.ChatChannelMsg(channel=7, encodeMsg="Matching in progress..."))
         return
     queue.remove(other.player_id)
     _fight(s, other)
+
+
+def _fight_bot(s: GameSession) -> None:
+    """Modo offline solo/duo: emparelha a fila cruzada contra um bot equivalente."""
+    from .. import arena as A  # noqa: PLC0415
+    from .campaign import player_hero  # noqa: PLC0415
+
+    snap = s.snapshot
+    if snap is None or snap.leader is None:
+        return
+    now = s.ctx.clock.now()
+    stats = rules.leader_stats(snap, s.ctx.templates, now)
+    atk = stats.total["MagicAttack"] if rules.job_type(snap.character.job) == 3 else stats.total["PhyAttack"]
+    bot = A.robots(f"cross:{s.player_id}:{int(now.timestamp())}", 1, snap.character.grades)[0]
+    soldiers, [hero] = A.robot_spec(bot, s.ctx.templates, stats.live, atk, s.ctx.world.settings)
+    spec = A.colosseum_spec(soldiers, [hero | {"pos": 1}])
+    spec.update(battleType=MATCHING, battleScene=SCENE, player={"livingId": A.PLAYER_LIVING, "pos": 1})
+
+    async def on_end(battle: Battle, won: bool) -> None:
+        s.battle, s.hero_sp = None, battle.player_sp
+        await after(s, won)
+
+    s.battle = Battle(spec, player_hero(s, spec), s.ctx.templates, s.ctx.clock, s.send, on_end,
+                      settings=s.ctx.world.settings)  # fmt: skip
+    battle = s.battle
+    battle.forfeit = lambda: on_end(battle, False)
+    s.log.info("pvp entre servidores (bot offline)", battle=battle.id, jogador=s.player_id)
+    battle.start()
 
 
 def _fight(s: GameSession, other: GameSession) -> None:

@@ -23,7 +23,7 @@ HIDE, SHOW = 1, 2  # HeroHideFashionReqMsg.hide; 0 = só pedir a aparência (sen
 FASHION_SONS = (rules.WING, rules.HAT, rules.FASHION_CLOTH, rules.FASHION_ARM)
 WILDCARD, CHARM = 208020, 208021  # "Fashion Core" (curinga) e "Good Luck Charm" (ItemTempInfos)
 IDENTIFY_RATES = (0, 20, 30, 40, 50, 60)  # (cliente) FashionModel.getSuccessRateForIdentityBook, por TransformId
-IDENTIFY_GRADE = 27  # (cliente) FashionSwitchItem: "BattleGuardView.needGrade" 27
+IDENTIFY_GRADE = 1  # (cliente) FashionSwitchItem: abaixado de 27 para 1 (liberado desde o início)
 COMPOSE_GOLD = 10000  # (cliente) FashionComposeView.needGold: (nível1 + nível2) x 10000
 # SkillTempInfos de atributo da moda identificada (SkillPropertyTempInfos AddType true): Strength (Power),
 # Intellect, Endurance (Physique) e Armor (Agility). Cada família tem 5 faixas de 5 estrelas (Grades 1 a 5)

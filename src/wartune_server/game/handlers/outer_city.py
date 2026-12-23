@@ -68,7 +68,6 @@ ARMY_IDLE, ARMY_MOVING, ARMY_FIGHTING = 0, 1, 2  # MapUpdatedMsg/ArmyArmyMsg.sta
 # montaria nem efeitos
 WALK_SECONDS_PER_TILE = 0.13
 MAP_ARMY, MAP_WILD = 3, 1  # MapUpdatedMsg.updatedType
-OCCUPY = 7  # QuestCondictionInfos.CondictionType: ocupar terra (Para1 = SonType, missão 60)
 LEED_MINE = 9  # LeedTemp: ocupar mina (tutorial_en #748)
 ATTACK_CASTLE = 8  # QuestCondictionInfos.CondictionType: atacar cidade (100, 411 e 765; Para1 1 = vitória)
 MAP_CASTLE, CASTLE_FIGHTING, CASTLE_IDLE = 2, 4, 1  # MapUpdatedMsg.updatedType / BaseCastleMsg.state (inglês #1656)
@@ -357,7 +356,12 @@ async def physics_by_grid(s: GameSession, msg: pb.PhysicUpdateReqMsg) -> None:
         reply.baseCastle.add().CopyFrom(b.complete(npc_castles.castle_msg(npc, 1, left)))
     for castle, name, truce in await _rivals(s, grids, msg.mapId):
         reply.baseCastle.add().CopyFrom(b.complete(oc.rival_castle_msg(castle, name, truce)))
+    mine_quests = mines.sync_mine_quests(snap, s.ctx.templates, now)
+    if mine_quests:
+        await s.ctx.characters.save(*mine_quests)
     s.send(S_PHYSICS, reply)
+    if mine_quests:
+        s.send(S_QUESTS, quest_update(mine_quests, rules.quest_bitmap(snap)))
     # (visto) oficial_20261023-171155-1 #6969-#6971 e #7379: o 4940 com os baús fechados do mapa entre o 4129 e o
     # 169, quando a grade pedida tem um deles
     if any(box.map_id == msg.mapId and oc.grid_of(box.pos_x, box.pos_y) in grids for box in snap.wild_boxes):
@@ -696,7 +700,7 @@ async def _mine_over(s: GameSession, battle: Battle, mine: Mine, won: bool) -> N
     assert snap.castle is not None
     cs.settle(snap, templates, now)  # o ouro até agora sai na taxa antiga; a mina conta daqui em diante
     land = mines.occupy(snap, mine, mines.draw(snap, s.ctx.world, templates, mine)[0], now)
-    quests = rules.quest_event(snap, templates, OCCUPY, mines.MINE_SON_TYPE, 1)
+    quests = rules.quest_event(snap, templates, mines.OCCUPY_MINE_CONDITION, mines.MINE_SON_TYPE, 1)
     await s.ctx.characters.save(snap.character, snap.castle, land, *quests)
     if quests:
         s.send(S_QUESTS, quest_update(quests, rules.quest_bitmap(snap)))
@@ -781,7 +785,7 @@ async def _world_mine_over(
         cs.settle(snap, templates, now)  # o ouro até agora sai na taxa antiga; a mina conta daqui em diante
         template = holder[0].template_id if holder is not None else mines.world_draw(world, templates, mine, cycle)[0]
         land = mines.occupy_world(snap, mine, template, cycle, _capacity(s), now)
-        quests = rules.quest_event(snap, templates, OCCUPY, mines.MINE_SON_TYPE, 1)
+        quests = rules.quest_event(snap, templates, mines.OCCUPY_MINE_CONDITION, mines.MINE_SON_TYPE, 1)
         try:
             await s.ctx.characters.save(snap.character, snap.castle, land, *quests)
         except IntegrityError:

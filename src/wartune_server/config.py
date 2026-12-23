@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -18,6 +19,7 @@ class Settings(BaseSettings):
     # podem compartilhar o mesmo banco, um por servidor (S1, S2...).
     server_id: int = 1
     server_name: str = "S1 - Local"
+    language: Literal["en", "vi"] = "en"
     site: str = "local_0001"
 
     bind_host: str = "0.0.0.0"
@@ -41,6 +43,15 @@ class Settings(BaseSettings):
 
     # true pula o tutorial: o noviceProcess salvo nunca fica abaixo de 19000 (cena do castelo)
     skip_tutorial: bool = False
+    exp_rate: int = 1
+    # 0 = limite oficial de cada masmorra; > 0 = mínimo de entradas diárias nas masmorras/torres (ex.: 100)
+    dungeon_daily_limit: int = 0
+    # Modo offline / 1–2 jogadores: libera horários de eventos (World Boss, Battleground, Tanques, PvP, Guerra, Quiz)
+    always_open_events: bool = False
+    # Modo solo/duo: emparelha bots na Arena em Grupo/Cruzado, permite Tanques/Guerra/Altar/Fazenda com 1–2 jogadores
+    offline_solo: bool = False
+    # % da vida do Chefe do Mundo (100 = oficial 2M; ex.: 15 = 300k para 1–2 jogadores)
+    world_boss_hp_percent: int = 100
 
     # Segredo compartilhado com o painel GM do portal (POST /gm/kick). Sem ele a rota não existe.
     gm_secret: str | None = None

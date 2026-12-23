@@ -31,12 +31,15 @@ from functools import cache
 from typing import Any
 
 from ..domain import gameday
-from ..domain.models import PlayerSnapshot, WildLand
+from ..domain.models import PlayerSnapshot, Quest, WildLand
 from ..domain.world import Mine, World
 from ..protocol.messages import wartune_pb2 as pb
 from ..templates.repository import GameTemplates
+from . import rules
 from .outer_city import BASE_MAP, GRID, grid_of, map_size, template_of
 
+CLAIM_GOLD_MINES = 60
+OCCUPY_MINE_CONDITION = 7
 MINE_TYPE, MINE_SON_TYPE = 20, 2006  # WildLandMsg.type; MapPhysicsTempInfos.SonType (missão 60, Para1)
 MINE_FREE, MINE_FIGHTING = 1, 4  # WildLandMsg.state
 MINE_CAPACITY = 324  # fightCapaity da mina livre nas capturas
@@ -298,6 +301,40 @@ def occupy_world(
 def held(snap: PlayerSnapshot) -> list[WildLand]:
     """Minas ocupadas no ciclo atual (o limite de 2 do cliente conta estas)."""
     return _current(snap)
+
+
+def sync_mine_quests(snap: PlayerSnapshot, templates: GameTemplates, now: datetime) -> list[Quest]:
+    """Credit mines still held for any open occupy-mine quest (60 Claim Gold Mines, 282 More Gold Mines)."""
+    if snap.castle is None:
+        return []
+    map_id = template_of(snap.castle.map_id)
+    if map_id == BASE_MAP:
+        if now >= cycle_end(snap):
+            return []
+        count = len({land.wild_id for land in held(snap) if land.map_id == map_id})
+    else:
+        count = len({land.wild_id for land in snap.wild_lands if land.map_id == map_id})
+    if count <= 0:
+        return []
+    changed: list[Quest] = []
+    for quest in snap.quests:
+        if quest.completed:
+            continue
+        hit = False
+        for index, row in enumerate(rules.conditions(templates, quest.template_id)):
+            if int(row["CondictionType"]) == OCCUPY_MINE_CONDITION and int(row["Para1"]) in (0, MINE_SON_TYPE):
+                credited = min(count, int(row["Para2"]))
+                if credited > rules.progress_of(quest, index):
+                    rules.set_progress(quest, index, credited)
+                    hit = True
+        if hit:
+            changed.append(quest)
+    return changed
+
+
+def sync_claim_quest(snap: PlayerSnapshot, templates: GameTemplates, now: datetime) -> Quest | None:
+    """Credit mines still held when the introductory quest missed their capture events."""
+    return next((q for q in sync_mine_quests(snap, templates, now) if q.template_id == CLAIM_GOLD_MINES), None)
 
 
 def land_at(snap: PlayerSnapshot, x: int, y: int) -> WildLand | None:

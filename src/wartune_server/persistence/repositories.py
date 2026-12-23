@@ -7,8 +7,10 @@ from types import TracebackType
 from typing import Any, Self
 
 from sqlalchemy import delete, exists, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from ..domain.errors import ConflictError
 from ..domain.models import (
     Account,
     Arena,
@@ -28,6 +30,7 @@ from ..domain.models import (
     FarmLand,
     FriendGroup,
     GameServer,
+    GmMailReceipt,
     Hero,
     Item,
     Mail,
@@ -270,6 +273,16 @@ class SqlSnsRepository(_Repo):
 
 
 class SqlMailRepository(_Repo):
+    async def gm_receipt(self, request_id: str) -> GmMailReceipt | None:
+        return await self._s.get(GmMailReceipt, request_id)
+
+    async def reserve_gm_receipt(self, receipt: GmMailReceipt) -> None:
+        self._s.add(receipt)
+        try:
+            await self._s.flush()
+        except IntegrityError as exc:
+            raise ConflictError("GM mail request already recorded") from exc
+
     async def by_receiver(self, receiver_id: int, ids: list[int] | None = None) -> list[Mail]:
         query = select(Mail).where(Mail.receiver_id == receiver_id)  # type: ignore[arg-type]
         if ids is not None:

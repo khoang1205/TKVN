@@ -10,7 +10,7 @@ from ...domain.errors import NotFoundError
 from ...domain.models import Consortia, Item, PlayerSnapshot
 from ...domain.world import Announcement
 from ...protocol.messages import wartune_pb2 as pb
-from .. import bag, buffs, daily, rewards, rules
+from .. import bag, buffs, daily, mines, rewards, rules
 from .. import castle as cs
 from ..arena import data_reset
 from ..builders import login as b
@@ -159,7 +159,7 @@ async def granted(
     o nível manda o pacote completo do ``push_level`` (139/100/150/4640) no lugar do 150."""
     if player:
         _player(s)
-    if exp := sum(n for t, n in drops if t == rewards.EXP):
+    if exp := sum(rules.scale_gp(n) for t, n in drops if t == rewards.EXP):
         assert s.snapshot is not None
         old = s.snapshot.character.total_gp - exp  # o nível antes do grant: a EXP somada é exatamente esta
         before = max((g for g, need in rules.grade_steps(s.ctx.templates) if old >= need), default=1)
@@ -327,6 +327,7 @@ async def quest_add(s: GameSession, msg: pb.QuestAddedMsg) -> None:
         talk(s, node, added)  # missão de conversa: o cliente aceita no último passo do diálogo
     # a missão e as que a aceitação mudou (tutorial, prédio), mais as de estado que já valiam (amigos, guilda, bolsa)
     moved = [c for _, cs in accepted for c in cs]
+    moved.extend(mines.sync_mine_quests(snap, s.ctx.templates, now))
     changed = _unique([*moved, *rules.social_state_quests(snap, s.ctx.templates, guild)])
     if changed:
         await s.ctx.characters.save(*changed)
@@ -344,8 +345,11 @@ async def quest_finish(s: GameSession, msg: pb.QuestFinishedReqMsg) -> None:
     if q is None or q.completed:
         s.log.info("5014 sem missão aberta", quest=msg.templateId)
         return
-    # estado que o cliente confere sozinho (amigos, guilda, contribuição, nível da guilda, bolsa): atualiza antes
+    # estado que o cliente confere sozinho (tutorial, prédio, tropas, catacumbas, minas, amigos, guilda): atualiza antes
+    rules.update_novice_quests([q], templates, snap.character.novice_process)
+    rules.update_building_quests(snap, templates)
     rules.update_state_quests(snap, templates, [q])
+    mines.sync_mine_quests(snap, templates, now)
     refresh = _unique([q, *rules.social_state_quests(snap, templates, guild)])
     if not rules.quest_done(snap, templates, q, now, guild is not None):
         s.log.info("5014 recusado", quest=msg.templateId)

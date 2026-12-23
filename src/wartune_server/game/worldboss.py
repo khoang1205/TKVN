@@ -15,6 +15,7 @@ from datetime import UTC, datetime, time, timedelta
 from ..domain import gameday
 from ..protocol.messages import wartune_pb2 as pb
 from ..templates.repository import GameTemplates, Row
+from . import offline
 
 OPEN, BEFORE, CLOSED = 0, 1, 2  # WorldBossInfoStateMsg.state: aberto, ainda não abriu hoje, encerrado hoje
 # (visto) oficial 27/10 (5001, OpenTime 11:35) e 26/10 (5003, 21:00), hora do servidor = captura + ~6 s (o sendDate
@@ -28,6 +29,8 @@ SPAWN_GAP = timedelta(minutes=OPEN_NOTICE - 1)  # do mapa aberto ao nascimento
 
 def spawn_at(row: Row, now: datetime) -> datetime:
     """Quando o chefe nasce hoje (UTC)."""
+    if offline.always_open_events():
+        return window(row, now)[0]
     day = _base(row, now)
     h = _hour(row["OpenTime"])
     return day.replace(hour=h.hour, minute=h.minute, second=0, microsecond=0).astimezone(UTC) + SPAWN_AFTER
@@ -43,6 +46,8 @@ def spawned(row: Row, now: datetime) -> bool:
 
 def events(row: Row, since: datetime, now: datetime) -> list[tuple[str, int]]:
     """Os marcos de hoje em ``(since, now]``, na ordem: ``notice`` (4381), ``countdown`` (N min) e ``spawn``."""
+    if offline.always_open_events():
+        return []
     out = [(t, kind, n) for kind, n, t in (
         *(("notice", n, _notice_at(row, now, n)) for n in NOTICES),
         *(("countdown", n, spawn_at(row, now) - timedelta(minutes=n)) for n in COUNTDOWN),
@@ -85,6 +90,9 @@ def state(row: Row, now: datetime) -> int:
 
 def window(row: Row, now: datetime) -> tuple[datetime, datetime]:
     """Abertura do mapa e fechamento de hoje (no fuso do jogo), em UTC."""
+    if offline.always_open_events():
+        start = gameday.local(now).replace(hour=0, minute=0, second=0, microsecond=0)
+        return start.astimezone(UTC), (start + timedelta(days=1)).astimezone(UTC)
     h = _hour(row["StopTime"])
     stop = _base(row, now).replace(hour=h.hour, minute=h.minute, second=0, microsecond=0)
     if h < _hour(row["OpenTime"]):

@@ -198,8 +198,9 @@ async def test_mina_de_ouro_luta_e_ocupa(tmp_path: Path, monkeypatch: pytest.Mon
     async with logged_in(tmp_path, novice=22500, clock=clock) as g:
         snap = _snap(g)
         castle = snap.castle
-        assert castle is not None
-        snap.pawns.append(Pawn(g.user_id, 10101, army_count=150))
+        assert castle is not None and snap.leader is not None
+        snap.leader.fight_pos = 3
+        snap.pawns.append(Pawn(g.user_id, 10101, army_count=150, fight_pos=1))
         snap.quests.append(Quest(g.user_id, 60, datetime.now(UTC)))
         templates = g.server.services.templates
         world = g.server.services.world
@@ -1064,3 +1065,49 @@ async def test_chefe_morto_e_anunciado_para_o_servidor(tmp_path: Path) -> None:
         assert mine == theirs and mine.channel == 2
         assert f"for obtaining abundant rewards by defeating the Wilds BOSS {name}!" in mine.encodeMsg
         assert mine.encodeMsg.endswith('<a t="111" name="Find BOSSes in the Wilds"/>')
+
+
+@pytest.mark.parametrize("relogin", [False, True], ids=["open-map", "relogin"])
+async def test_gold_mine_quest_recovers_owned_mines(tmp_path: Path, relogin: bool) -> None:
+    clock = FakeClock()
+    async with logged_in(tmp_path, novice=22500, clock=clock) as g:
+        snap = _snap(g)
+        castle = snap.castle
+        assert castle is not None and castle.mines_at is not None
+        service = g.server.services.characters
+        own, second, previous_cycle = g.server.services.world.mines[:3]
+        template = mines.level_template(g.server.services.templates, 8)
+        current = mines.occupy(snap, own, template, clock.now())
+        old = mines.occupy(snap, previous_cycle, template, castle.mines_at - timedelta(seconds=1))
+        prerequisite = Quest(g.user_id, 52, clock.now(), completed=True, completed_at=clock.now())
+        snap.quests.append(prerequisite)
+        await service.save(prerequisite, current, old)
+
+        g.client.send(5012, pb.QuestAddedMsg(questId=[60]))
+        reply = pb.QuestUpdatedRspMsg.FromString((await g.until(112))[-1].body)
+        quest = next(q for q in reply.quest if q.templateId == 60)
+        assert quest.condition_1 == 1
+
+        g.client.send(5160, pb.MapPhysicAttackMsg(mapId=castle.map_id, posX=own.x, posY=own.y))
+        assert [p.code for p in await g.until(140)] == [140]
+        assert not any(p.code in (112, 157) for p in await g.idle())
+
+        await service.save(mines.occupy(snap, second, template, clock.now()))
+        if relogin:
+            g = await g.connect()
+            packets = g.login_packets
+        else:
+            packets = await _grid(g, "0_0")
+        updates = [pb.QuestUpdatedRspMsg.FromString(p.body) for p in packets if p.code == 112]
+        assert [q.condition_1 for update in updates for q in update.quest if q.templateId == 60] == [2]
+        assert all(p.code != 112 for p in await _grid(g, "0_0"))
+
+        again = await g.connect()
+        quests = [
+            q for p in again.login_packets if p.code == 112
+            for q in pb.QuestUpdatedRspMsg.FromString(p.body).quest
+        ]
+        assert [(q.templateId, q.condition_1) for q in quests if q.templateId == 60] == [(60, 2)]
+        again.client.send(5014, pb.QuestFinishedReqMsg(templateId=60))
+        finished = pb.QuestFinishedRspMsg.FromString((await again.until(52))[-1].body)
+        assert finished.templateId == 60

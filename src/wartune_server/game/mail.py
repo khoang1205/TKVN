@@ -16,12 +16,14 @@ from ..domain.repositories import UnitOfWork
 from ..protocol.messages import wartune_pb2 as pb
 from ..services.characters import CharacterService
 from .builders.login import fmt_time
+from .localization import localize_text
 from .session import GameContext, OnlinePlayers
 
 S_NEW_MAIL = 148
 UNREAD = "2999-01-01 00:00:00"  # EmailInfo.isRead: ano 2999 = não lido
 SYSTEM_SENDER = 2  # EmailInfo.SendType 2: ícone de GM, sem "responder"
 MAX_ANNEXES = 5
+MAX_AMOUNT = 2**31 - 1  # quantidades e saldos são int32 no protocolo
 # PetData.convertToGoods: o Sylph vira o item -900 (MasterType 4, SonType 309, StartingPrice 10) no leilão e no
 # correio, com ``object_id`` = o pet e o pet no ``property1``
 SYLPH = -900
@@ -90,7 +92,7 @@ async def send_system_mail(
     return mail
 
 
-def fields(mail: Mail, annexes: Sequence[MailAnnex], receiver_nick: str) -> dict[str, object]:
+def fields(mail: Mail, annexes: Sequence[MailAnnex], receiver_nick: str, language: str = "en") -> dict[str, object]:
     """Campos de ``EmailInfo`` (mesmos nomes no XML; o 4131 usa a versão camelCase)."""
     out: dict[str, object] = {
         "Id": mail.id,
@@ -103,8 +105,8 @@ def fields(mail: Mail, annexes: Sequence[MailAnnex], receiver_nick: str) -> dict
         "ReceiveNickName": receiver_nick,
         "SendDate": fmt_time(mail.sent_at),
         "ReadDate": fmt_time(mail.read_at) if mail.read_at else UNREAD,
-        "Title": mail.title,
-        "Contents": mail.contents,
+        "Title": localize_text(mail.title, language) if mail.mail_type == MailType.SYSTEM else mail.title,
+        "Contents": localize_text(mail.contents, language) if mail.mail_type == MailType.SYSTEM else mail.contents,
         "RemoveDate": fmt_time(mail.sent_at + timedelta(days=mail.validity_days)),
         "ValidityDate": mail.validity_days,
         "IsExist": True,
@@ -119,9 +121,11 @@ def fields(mail: Mail, annexes: Sequence[MailAnnex], receiver_nick: str) -> dict
     return out
 
 
-def info_msg(mail: Mail, annexes: Sequence[MailAnnex], receiver_nick: str) -> pb.MailInfoMsg:
+def info_msg(
+    mail: Mail, annexes: Sequence[MailAnnex], receiver_nick: str, *, language: str = "en"
+) -> pb.MailInfoMsg:
     """``MailInfoMsg`` do 4131 (``EmailHelp.transferToMailInfo``)."""
-    f = fields(mail, annexes, receiver_nick)
+    f = fields(mail, annexes, receiver_nick, language)
     msg = pb.MailInfoMsg(sendPlayerGrades=mail.sender_grades)
     for key, value in f.items():
         name = {"Id": "id", "SendPlayerGrade": None}.get(key, key[0].lower() + key[1:])
@@ -130,12 +134,12 @@ def info_msg(mail: Mail, annexes: Sequence[MailAnnex], receiver_nick: str) -> pb
     return msg
 
 
-def list_xml(mails: Sequence[Mail], annexes: Sequence[MailAnnex], receiver_nick: str) -> str:
+def list_xml(mails: Sequence[Mail], annexes: Sequence[MailAnnex], receiver_nick: str, *, language: str = "en") -> str:
     def attr(value: object) -> str:
         return quoteattr(str(value).lower() if isinstance(value, bool) else str(value))
 
     infos = "".join(
-        "<Info " + " ".join(f"{k}={attr(v)}" for k, v in fields(m, annexes, receiver_nick).items()) + "/>"
+        "<Info " + " ".join(f"{k}={attr(v)}" for k, v in fields(m, annexes, receiver_nick, language).items()) + "/>"
         for m in mails
     )
     return f'<?xml version="1.0" encoding="UTF-8"?><Result value="true" message="Success">{infos}</Result>'

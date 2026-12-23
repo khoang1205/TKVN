@@ -8,6 +8,7 @@ wheels/
 
 # Virtual environments
 .venv
+.wartune-tools/
 
 # Runtime
 *.db
@@ -24,3 +25,6 @@ captures/
 
 # Material de consulta (relatórios de revisão, legado turco)
 consulta/
+
+# Phông của Microsoft: STAGING.bat chép từ Windows, không đưa lên git
+portal/public/fonts/

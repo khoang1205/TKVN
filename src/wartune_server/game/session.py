@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -26,6 +27,7 @@ from .battlefield import WarFields
 from .boss_fight import Bosses
 from .events import EventCatalog
 from .guild import Guilds
+from .localization import localize_message
 from .monsters import Wilds
 from .rooms import Rooms
 from .router import PacketRouter
@@ -71,6 +73,10 @@ class GameContext:
     pet_rage: dict[datetime, int] = field(default_factory=dict)
     states: ServerStates = field(default_factory=ServerStates)  # linhas de server_states (game/server_state.py)
     cross_queue: list[int] = field(default_factory=list)  # fila local do PvP entre servidores (handlers/cruzado.py)
+    # masmorra de quem caiu no meio (player_id -> mapa); só em memória, some se o servidor reiniciar
+    suspended: dict[int, CampaignMap] = field(default_factory=dict)
+    language: str = "en"
+    skip_tutorial: bool = False
 
 
 class OnlinePlayers:
@@ -128,6 +134,10 @@ class GameSession:
         self.login_key: str | None = None
         self.campaign: CampaignMap | None = None
         self.battle: Battle | None = None
+        # 5035 state 5: o cliente está na cena da luta; uma luta nova antes do state 4 deixa a tela preta
+        self.in_battle_scene = False
+        self.battle_ended_at = 0.0
+        self.pending_battle: Callable[[], None] | None = None
         self.hero_sp = 0  # SP do herói entre batalhas (o oficial carrega de uma para a outra)
         self.battle_gp = 0  # EXP da última batalha, mostrada no 4382 quando o cliente volta ao mapa
         self.battle_strategy = 0  # Daru da última luta da cidade externa (4382 na volta ao mapa)
@@ -202,6 +212,8 @@ class GameSession:
             slots = self.ctx.world.settings.get("powcard_suite_slots")
             if (add := fight_add_msg(self.snapshot, self.ctx.templates, slots)) is not None:
                 self.connection.send_message(S_FIGHT_ADD, add)
+        if message is not None and self.ctx.language == "vi":
+            message = localize_message(code, message)
         self.connection.send_message(code, message, extend2=extend2)
 
     def _own_army(self, message: Message | None) -> bool:
@@ -262,6 +274,9 @@ class GameSession:
             self.battle.cancel()
             if self.battle is not None and self.battle.forfeit is not None:
                 await self.battle.forfeit()  # derrota de quem saiu; o adversário volta à sala
+        campaign = self.campaign
+        if campaign is not None and campaign.dungeon and not campaign.finished and campaign.ending is None:
+            self.ctx.suspended[self.player_id] = campaign.suspend()  # volta no próximo login
         if self.outer_walk is not None:
             self.outer_walk.cancel()
         if self.npc_talk is not None:

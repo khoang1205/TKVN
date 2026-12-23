@@ -23,7 +23,7 @@ Levantado em 24/10/2026 a partir das docs e dos marcadores do código (`(visto)`
 
 | Categoria | ✅ | 🟡 | 🧪 | ❌ | 🇹🇷 |
 |---|---|---|---|---|---|
-| Validação e base | 1 | 3 | 0 | 0 | 0 |
+| Validação e base | 2 | 3 | 0 | 0 | 0 |
 | Castelo | 12 | 2 | 6 | 0 | 3 |
 | Herói e exército | 14 | 9 | 5 | 1 | 4 |
 | Pets | 5 | 4 | 1 | 1 | 2 |
@@ -34,7 +34,7 @@ Levantado em 24/10/2026 a partir das docs e dos marcadores do código (`(visto)`
 | Campanhas e masmorras | 7 | 7 | 9 | 1 | 3 |
 | Labirinto (Forgotten Catacombs) | 4 | 1 | 5 | 0 | 3 |
 | Batalha | 5 | 6 | 2 | 1 | 1 |
-| Missões | 13 | 3 | 2 | 3 | 0 |
+| Missões | 13 | 3 | 3 | 2 | 0 |
 | Tutorial | 2 | 0 | 1 | 0 | 0 |
 | Mapa do mundo (cidade externa) | 4 | 2 | 11 | 0 | 2 |
 | Mundo compartilhado | 4 | 1 | 1 | 0 | 2 |
@@ -43,13 +43,14 @@ Levantado em 24/10/2026 a partir das docs e dos marcadores do código (`(visto)`
 | VIP | 1 | 0 | 6 | 0 | 0 |
 | Veículos (Tank Trials) | 4 | 1 | 0 | 0 | 1 |
 | Conta e segurança | 3 | 1 | 2 | 2 | 1 |
-| **Total** | **123** | **59** | **95** | **11** | **34** |
+| **Total** | **124** | **59** | **96** | **10** | **34** |
 
 ## Validação e base
 
 | Sistema | Inglês | Turco | O que falta / inventado |
 |---|---|---|---|
 | Conta nova até o castelo no Flash Player projector | 🟡 | | pelo portal, acompanhando `logs/packets.log`; ainda não validado |
+| Conta nova até o castelo no Ruffle | ✅ | | Portal PHP local, criação de personagem, WebSocket e cena do castelo com `skip_tutorial` ativo |
 | Tutorial no cliente real | 🟡 | | o oráculo bate com a tutorial_en sem exclusões (só ritmo, [tutorial.md](tutorial.md)); falta jogar no cliente |
 | Cobertura de opcodes (`scan_opcodes.py`, C>S, classes novas) | ✅ | | os 438 C→S do cliente têm handler (o 20001 é o login da sessão) |
 | `shortcut:`/`ponytail:` do código | 🟡 | | classificados: taxas foram para `game_settings` (0124 montaria/destino/mascote/estrelas/painel, 0130 luta e veículo, 0134 runa 2x-20x e prazo da senha, 0135 compras do torneio de fadas, robô do coliseu, castTime padrão e defesa do veículo); comportamento feito (troca da sorte, pet livre, fundo vinculado, cartas na luta, velocidade do tanque e skill de caixa sem `Maximum` pelo cliente); atalho legítimo fica (memória/desempenho: guild 50 eventos, farm snapshots, mall lock, rules busca linear, rankings, login 1 exército, chat 1 s); `TODO(inventado)` sem fonte: mall arredondamento e taxa sem devolução (language auction.view.AuctionHelp não diz), timebox, gemmaze 5+ em linha, guild box isReceived |
@@ -303,7 +304,7 @@ Levantado em 24/10/2026 a partir das docs e dos marcadores do código (`(visto)`
 | Arena e batalhas (45, 50) | 🧪 | | 45 por abate no PvP do campo (visto #11106); 50 para o lado vencedor no fim, 112 da 818 depois do 115 (visto 152321 #11697); lado de quem entra sorteado entre os com vaga (ajuda do cliente) e empate sem vencedor (inventado) |
 | Arena e batalhas (35, 79, 80) | ✅ | | 35 no desafio do coliseu (8253); 79 ao entrar na batalha de tanques, 80 a quem vence (vehicle.py); posição do 112 inventada |
 | Arena e batalhas (16) | ✅ | | 16 no fim de cada luta da arena em grupo (arena_grupo.py; 112 visto 27/10 #19929); test_arena_grupo.py |
-| Arena e batalhas (93) | ❌ | | 93 Sky Trail sem sistema identificado no cliente (TODO em rules.py) |
+| Arena e batalhas (93) | 🧪 | | 93 Sky Trail: vitória numa fase do Sky Trails (`singlepass._over`); posição do 112 inventada |
 | Equipamento, forja e runa (17, 18, 19, 46, 47, 77) | ✅ | | forge.py (5150, 5151, 5153, 8336, 8340) e hero.py (77 nas pedras gastas) |
 | Demais tipos (12, 21, 56, 57, 59, 61, 64, 65, 71, 74, 86, 91) | ✅ | | 64 alquimia (8321), 65 alquimia de Daru (8467), 74 entrada na Spire, 86 coleta na mina de ametista (5032), 91 exploração (9502 op 3); os demais já ligados; posição do 112 inventada |
 | Demais tipos (58, 90) | ✅ | | 58 Soul Engraving: +1 por 8484 (`items.use_store`, 112 visto na 20261101-220132-1 #1970, entrega da 858 #1974-#1993); 90 gemas da guarda no 8742 (`tower.py`); 89 Lost Treasure conta no treasure.py |
@@ -346,7 +347,7 @@ Levantado em 24/10/2026 a partir das docs e dos marcadores do código (`(visto)`
 |---|---|---|---|
 | Presença (11) e falas dos NPCs (4163) | 🟡 | | repertório, chance e ritmo em `game_settings.npc_chat` (0076); corte do 4595 em 30000 por dedução |
 | Cidade do céu: presença e visual (4606/4607, 149) | ✅ | 🇹🇷 | 4606/4607 e o 149 de quem chega no inglês (215937 #826-#830) |
-| Cidade do céu: nós e NPCs | ✅ | | |
+| Cidade do céu: nós e NPCs | ✅ | | 2026-12-09: VPS 160.187.247.115, CDN completado com 67 tiles e 10311.swf originais; 100 tiles + edificio: HTTP 200 (101/101), servicos ativos, sem restart. Backup: /opt/wartune/backups/cloud_city_assets_20261209_084811. images/mapname/10000.png: oficial 403, pendente; verificacao visual pelo jogador pendente. |
 | Ilha dos pets (127, patrulha) | ✅ | 🇹🇷 | sequência do turco |
 | Coleta no espaço (8733) | 🧪 | | nó 18 (Rose Lilies) do 10000: 143 COLLECTION com o anel pedindo o item, 8733 depois de 1 s dá 1 Rose Lily (mochila/correio) |
 | Times livres | ✅ | | |

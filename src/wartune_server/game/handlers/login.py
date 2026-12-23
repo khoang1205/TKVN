@@ -11,13 +11,30 @@ Sequência (ver ``docs/startup-sequence.md``):
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 from google.protobuf.json_format import ParseDict
 from google.protobuf.message import Message
 
 from ...domain.errors import DomainError
 from ...domain.models import PlayerSnapshot
 from ...protocol.messages import wartune_pb2 as pb
-from .. import arena_grupo, buffs, castle, daily, farm, guild, rewards, rules, social, space, timebox, torres
+from .. import (
+    arena_grupo,
+    buffs,
+    castle,
+    daily,
+    farm,
+    guild,
+    mail,
+    mines,
+    rewards,
+    rules,
+    social,
+    space,
+    timebox,
+    torres,
+)
 from .. import battlefield as bf
 from .. import events as ev
 from ..bag import expire as expire_items
@@ -62,6 +79,28 @@ S_PROSPERITY, S_RECOVER, S_TOWER_LIST, S_QUESTIONNAIRE = 4438, 4912, 4373, 4428
 S_NOTICES, S_DAY_ACTION, S_SWITCH = 4251, 4393, 4422
 S_CUSTOMER, S_HONOR_DAY, S_KING_TOWER, S_TOKENS = 4392, 4471, 4900, 4725
 TOKEN_TYPES = (1, 2, 3, 4, 5, 12, 9, 22)  # (visto) 215937 #110, nessa ordem (PlayerCurrencyManager: cristal de pet...)
+FIRST_CHARGE_KEY = "first_charge"
+FIRST_CHARGE_MIN = 500
+
+
+async def _prepare_first_charge(s: GameSession, snap: PlayerSnapshot, now: datetime) -> list[tuple[int, int]]:
+    """Se recarregou >= 500 Balens no ``cash_ledger`` e ainda não recebeu ``first_charge``, marca e devolve os itens."""
+    fc = ev.peek(snap, FIRST_CHARGE_KEY)
+    if (fc is not None and fc.value) or snap.leader is None or snap.character.id is None:
+        return []
+    since = datetime(2000, 1, 1, tzinfo=UTC)
+    char_id = snap.character.id
+    total = await s.ctx.characters.read(
+        lambda uow: uow.characters.recharged(char_id, since, now + timedelta(days=1))
+    )
+    if total < FIRST_CHARGE_MIN:
+        return []
+    hero_job = s.ctx.templates.hero(snap.leader.template_id).job
+    goods = [(int(r["itemid"]), int(r["counts"])) for r in s.ctx.templates.find("FirstChargeItems", job=hero_job)]
+    st = ev.state(snap, FIRST_CHARGE_KEY, now)
+    st.value = 1
+    await s.ctx.characters.save(st)
+    return goods
 
 
 def tokens_msg(snap: PlayerSnapshot) -> pb.PlayerTokenInfoMsg:
@@ -114,6 +153,8 @@ def player_info(s: GameSession, snap: PlayerSnapshot) -> pb.PlayerMsg:
     r = timebox.rule(s.ctx.world.settings)
     msg.timeProcess, msg.timeRun = timebox.box_state(snap.character, now, online=s.box_counting, r=r)
     msg.timeGet = msg.timeProcess > 0  # recebeu o último período alcançado (BoxManager)
+    fc = ev.peek(snap, FIRST_CHARGE_KEY)
+    msg.firstCharge = bool(fc and fc.value)
     return msg
 
 
@@ -164,7 +205,12 @@ async def socket_login(s: GameSession, msg: pb.LoginReqMsg) -> None:
     from .player import army_tick  # player importa este módulo
 
     s.army_tick = army_tick(now)  # o login já manda 150/4434: o periódico só na próxima janela
-    changed = castle.ensure(snap, s.ctx.templates, now)
+    changed: list[object] = []
+    if s.ctx.skip_tutorial:
+        from ..tutorial_skip import bootstrap_skip_tutorial
+
+        changed.extend(bootstrap_skip_tutorial(snap, s.ctx.templates, now, s.ctx.world.settings))
+    changed.extend(castle.ensure(snap, s.ctx.templates, now))
     # o dia vira antes do PlayerMsg (stamina, energia e attackLeftCount já do dia) e grava junto: senão o 8224
     # recarrega o arena do banco com o dia de ontem
     changed.extend(daily.roll(snap, s.ctx.templates, now, s.ctx.world.settings))
@@ -183,12 +229,21 @@ async def socket_login(s: GameSession, msg: pb.LoginReqMsg) -> None:
     # primeiro login do dia (login acumulado, atividades de login) antes do PlayerMsg que mostra isso
     if touched := events.touch_login(snap, s.ctx.clock.now()):
         await s.ctx.characters.save(*touched, *events.devotion_quests(s))  # o 112 vem no 8224 (user)
+    first_charge_goods = await _prepare_first_charge(s, snap, now)
 
     s.send(S_LOGIN_OK)
     _send(s, S_PLAYER_INFO, player_info(s, snap))
     _send(s, S_ARMY, army(s, snap)[0])
     if touched:  # (visto) tutorial_en #16: devoção do login (leed 1) logo depois do PlayerMsg
         events.say_devotion(s)
+    for i in range(0, len(first_charge_goods), mail.MAX_ANNEXES):
+        await mail.send_system_mail(
+            s.ctx,
+            s.player_id,
+            "Gói Đặc Biệt (Nạp Đầu)",
+            "Phần thưởng Gói Đặc Biệt khi nạp đủ 500 Kim Cương.",
+            first_charge_goods[i : i + mail.MAX_ANNEXES],
+        )
 
 
 @router.on(8224)
@@ -304,11 +359,22 @@ def switches_msg(s: GameSession) -> pb.SwitchInfoListMsg:
 
 async def _login_state(s: GameSession) -> None:
     # recarrega: o noviceProcess pode ter mudado via HTTP (updateplayernovice) depois do 20001
-    s.snapshot = snap = await s.ctx.characters.snapshot(s.player_id)
-    if account.expire_vice_reset(snap.character, s.ctx.clock.now(), s.ctx.world.settings):
-        await s.ctx.characters.save(snap.character)
-    if gone := expire_items(snap, s.ctx.clock.now()):  # vencidos somem antes do 115 (dedução)
-        await s.ctx.characters.save(delete=tuple(gone))
+    snap = await s.ctx.characters.snapshot(s.player_id)
+    now = s.ctx.clock.now()
+    # Older records may have a saved checkpoint without the associated quest conditions.
+    changed: list[object] = list(
+        rules.update_novice_quests(snap.quests, s.ctx.templates, snap.character.novice_process)
+    )
+    changed.extend(rules.update_building_quests(snap, s.ctx.templates))
+    changed.extend(rules.update_state_quests(snap, s.ctx.templates, snap.quests))
+    if account.expire_vice_reset(snap.character, now, s.ctx.world.settings):
+        changed.append(snap.character)
+    changed.extend(mines.sync_mine_quests(snap, s.ctx.templates, now))
+    changed = list(dict.fromkeys(changed))
+    gone = expire_items(snap, now)  # vencidos somem antes do 115 (dedução)
+    if changed or gone:
+        await s.ctx.characters.save(*changed, delete=tuple(gone))
+    s.snapshot = snap
     assert snap.castle is not None
     # abertas e as repetíveis concluídas (com o ``completedDate``: o cliente conta o RepeatInterval por ela; só turco:
     # login.json #89 traz a 241 com a data antiga)
@@ -342,7 +408,7 @@ async def _login_state(s: GameSession) -> None:
     # (visto) a cidade do céu logo depois do 6, antes do 4151, só depois do tutorial: oficial_20261023-171155-1
     # #92-#94 (noviceProcess 33000, exército no mapa 1); oficial_encantar #98-#99 (28500, exército na instância do
     # castelo) vai do 6 direto ao 4151, sem 4595 na sessão inteira
-    if snap.character.novice_process > space.TUTORIAL_END:
+    if space.auto_enter_ready(s):
         space.enter(s, show=False)
     from . import campaign, marriage  # os dois importam este módulo
 
@@ -371,3 +437,4 @@ async def _login_state(s: GameSession) -> None:
         _send(s, social.S_MARRIAGE, await social.marriage_msg(s.ctx, snap.marriage))
     space.present(s)  # (dedução) os outros depois do 4151; o oficial não manda 4597 no login (215937 #100-#106)
     guild.on_login(s)
+    campaign.resume_dungeon(s)
